@@ -4,12 +4,12 @@
 
 The Linux virtual prototype is implemented. `openmarquee doctor` checks the YAML configuration and local paths. `show` writes a single marquee, `render` fits an image to the configured canvas, and `run` polls a JSON file for changes. The daemon suppresses duplicate game identities and identical frames, preserves the current frame during source errors, and retries failed display writes. Newer events supersede pending renders. An upload already in progress finishes before another starts.
 
-Local PNG and JPEG artwork can be resolved by convention or an explicit override. Missing or unreadable artwork falls back to the game title. The renderer trims transparent padding, preserves aspect ratio and writes exactly the configured RGB dimensions. The example uses a generated synthetic logo. [Quickstart](../README.md)
+Local PNG and JPEG artwork can be resolved by convention or an explicit override. Missing or unreadable artwork falls back to the game title. The renderer trims transparent padding, preserves aspect ratio and writes exactly the configured RGB dimensions. The quickstart uses the CC0 Duelyst wordmark. [Quickstart](../README.md)
 
 ### Verification
 
-- Linux with Python 3.14.10 from the designated `.headless` environment. Built the wheel and installed it with the locked dependencies into a fresh temporary package directory. Checked the installed console entry point, `doctor` and the generated-logo example.
-- `ruff check .` reported `All checks passed!`. `ruff format --check .` reported all 24 Python files formatted.
+- Linux with Python 3.14.10 from the designated `.headless` environment. Built the wheel and installed it with the locked dependencies into a fresh temporary package directory. Checked the installed console entry point, `doctor` and the offline example.
+- `ruff check .` and `ruff format --check .` passed.
 - `pytest` passed all 48 tests. Coverage includes a subprocess daemon run with malformed JSON, duplicate suppression, text fallback and idle blanking, plus simulated display failure, reconnect and latest-frame delivery.
 - `mypy src/openmarquee` reported no issues in 17 source files.
 

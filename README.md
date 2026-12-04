@@ -2,13 +2,15 @@
 
 OpenMarquee turns game changes into arcade marquee images. The Linux prototype watches a local game event file, resolves artwork or renders the title, and writes an RGB PNG. The virtual display defaults to 128×32.
 
-![Synthetic Example Game marquee enlarged from a 128×32 virtual frame](docs/preview.png)
+![Duelyst marquee enlarged from a 128×32 virtual frame](docs/preview.png)
+
+The preview uses Counterplay Games’ original Duelyst wordmark from the CC0 release. [Source artwork](https://github.com/open-duelyst/duelyst/blob/df697549cad25dae6f7a2a863989e2e380841a5b/app/original_resources/ui/brand_duelyst.png) · [CC0 1.0](https://github.com/open-duelyst/duelyst/blob/df697549cad25dae6f7a2a863989e2e380841a5b/LICENSE)
 
 ## First milestone
 
 M0 and M1 deliver the installable CLI and an offline virtual display. The daemon skips duplicate games and identical frames, holds the last frame when the event file is missing or malformed, and retries failed display writes.
 
-The installed CLI, synthetic preview, and 48 automated tests passed on Linux with Python 3.14. MiSTer detection is the next milestone. It requires live game and menu snapshots, and physical LED panel support remains pending. [Milestone progress](docs/progress.md) · [MiSTer Monitor source review](docs/integrations/mister-monitor.md)
+The installed CLI and 48 automated tests passed on Linux with Python 3.14. MiSTer detection is the next milestone. It requires live game and menu snapshots, and physical LED panel support remains pending. [Milestone progress](docs/progress.md) · [MiSTer Monitor source review](docs/integrations/mister-monitor.md)
 
 ## Offline quickstart
 
@@ -17,15 +19,16 @@ Run these commands from the repository root with a Python 3.11 or newer virtual 
 ```bash
 pip install -c constraints.txt -e .
 cp config.example.yaml config.yaml
-python examples/make_logo.py
+mkdir -p artwork/pc
+cp examples/artwork/pc/duelyst.png artwork/pc/
 openmarquee doctor --config config.yaml
-openmarquee show --config config.yaml --system arcade --title 'Example Game'
+openmarquee show --config config.yaml --system pc --title Duelyst
 ```
 
 Open `preview.png` to see the panel-sized frame. This command enlarges each pixel for inspection.
 
 ```bash
-openmarquee render --input 'artwork/arcade/example game.png' --output preview-large.png \
+openmarquee render --input artwork/pc/duelyst.png --output preview-large.png \
   --width 128 --height 32 --scale 6 --config config.yaml
 ```
 
@@ -35,7 +38,7 @@ Run `openmarquee run --config config.yaml` from one terminal. In another, publis
 
 ```bash
 event_tmp=$(mktemp ./game-event.XXXXXX)
-printf '%s\n' '{"state":"playing","system":"arcade","title":"Example Game"}' > "$event_tmp"
+printf '%s\n' '{"state":"playing","system":"pc","title":"Duelyst"}' > "$event_tmp"
 mv "$event_tmp" game-event.json
 ```
 
