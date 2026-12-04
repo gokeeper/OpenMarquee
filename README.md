@@ -2,7 +2,7 @@
 
 OpenMarquee turns game changes into arcade marquee images. The Linux prototype watches a local game event file, resolves artwork or renders the title, and writes an RGB PNG. The virtual display defaults to 128×32.
 
-![Duelyst marquee enlarged from a 128×32 virtual frame](docs/preview.png)
+![Duelyst marquee enlarged from a 128×32 virtual frame](docs/duelyst-marquee.png)
 
 The preview uses Counterplay Games’ original Duelyst wordmark from the CC0 release. [Source artwork](https://github.com/open-duelyst/duelyst/blob/df697549cad25dae6f7a2a863989e2e380841a5b/app/original_resources/ui/brand_duelyst.png) · [CC0 1.0](https://github.com/open-duelyst/duelyst/blob/df697549cad25dae6f7a2a863989e2e380841a5b/LICENSE)
 
