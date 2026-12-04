@@ -1,0 +1,59 @@
+from pathlib import Path
+
+import pytest
+
+from openmarquee.config import ConfigError, load_config
+from openmarquee.models import DisplaySpec
+
+
+def test_xdg_config_and_relative_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    directory = tmp_path / "openmarquee"
+    directory.mkdir()
+    (directory / "config.yaml").write_text(
+        "display: {width: 96, height: 16, output: output/frame.png}\n"
+        "artwork: {overrides: mappings.yaml}\n"
+        "idle: {policy: blank}\n"
+    )
+    (directory / "mappings.yaml").write_text("arcade/example game: custom/example.png\n")
+
+    config = load_config()
+
+    assert config.display == DisplaySpec(96, 16)
+    assert config.output == directory / "output/frame.png"
+    assert config.event_file == directory / "game-event.json"
+    assert config.overrides == {"arcade/example game": Path("custom/example.png")}
+    assert config.idle_policy == "blank"
+
+
+@pytest.mark.parametrize(
+    ("yaml", "message"),
+    [
+        ("display: {width: true}", "display.width"),
+        ("display: {height: zero}", "display.height"),
+        ("display: {width: 1}\nrender: {margin: 1}", "render.margin"),
+        ("display: {output: ./game-event.json}", "display.output"),
+        ("source: {poll_interval: .nan}", "source.poll_interval"),
+        ("source: {type: mister}", "source.type"),
+        ("artwork: {local_directory: false}", "artwork.local_directory"),
+        ("source: {typo: false}", "unknown fields"),
+        ("render: {background: red}", "render.background"),
+        ("idle: {policy: ignore}", "idle.policy"),
+        ("[]", "must be a mapping"),
+        ("source: [", "invalid YAML"),
+        ("!!python/object:example.Foo {}", "invalid YAML"),
+    ],
+)
+def test_bad_config(tmp_path: Path, yaml: str, message: str) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text(yaml)
+    with pytest.raises(ConfigError, match=message):
+        load_config(config)
+
+
+def test_override_cannot_escape_artwork_directory(tmp_path: Path) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text("artwork: {overrides: mappings.yaml}")
+    (tmp_path / "mappings.yaml").write_text("arcade/example: ../outside.png")
+    with pytest.raises(ConfigError, match="inside artwork"):
+        load_config(config)

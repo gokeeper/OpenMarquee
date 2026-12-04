@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools==82.0.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openmarquee"
+version = "0.1.0"
+description = "Offline arcade marquees with local artwork and a virtual LED display"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "Pillow>=12.2,<14",
+    "PyYAML>=6.0.3,<7",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=9,<10", "ruff>=0.15,<0.16"]
+
+[project.scripts]
+openmarquee = "openmarquee.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+namespaces = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

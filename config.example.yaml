@@ -1,0 +1,19 @@
+source:
+  type: manual
+  event_file: ./game-event.json
+  poll_interval: 1.0
+display:
+  type: virtual
+  width: 128
+  height: 32
+  output: ./preview.png
+artwork:
+  local_directory: ./artwork
+  # overrides: ./artwork-overrides.yaml
+render:
+  margin: 1
+  background: '#000000'
+  fit: contain
+  # font_path: /path/to/font.ttf
+idle:
+  policy: hold

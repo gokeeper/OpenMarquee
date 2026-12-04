@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+build/
+dist/
+.env
+.env.*
+/config.yaml
+/game-event.json
+/preview.png
+/preview-large.png
+/artwork/

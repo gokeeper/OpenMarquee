@@ -1,0 +1,9 @@
+from typing import Protocol
+
+from PIL import Image
+
+
+class DisplayBackend(Protocol):
+    async def connect(self) -> None: ...
+    async def show(self, frame: Image.Image) -> None: ...
+    async def disconnect(self) -> None: ...
