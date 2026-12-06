@@ -2,7 +2,13 @@ from pathlib import Path
 
 import pytest
 
-from openmarquee.config import ConfigError, load_config
+from openmarquee.config import (
+    ConfigError,
+    ManualSettings,
+    MonitorSettings,
+    SSHSettings,
+    load_config,
+)
 from openmarquee.models import DisplaySpec
 
 
@@ -21,7 +27,7 @@ def test_xdg_config_and_relative_paths(tmp_path: Path, monkeypatch: pytest.Monke
 
     assert config.display == DisplaySpec(96, 16)
     assert config.output == directory / "output/frame.png"
-    assert config.event_file == directory / "game-event.json"
+    assert config.source == ManualSettings(directory / "game-event.json", 1.0)
     assert config.overrides == {"arcade/example game": Path("custom/example.png")}
     assert config.idle_policy == "blank"
 
@@ -35,6 +41,16 @@ def test_xdg_config_and_relative_paths(tmp_path: Path, monkeypatch: pytest.Monke
         ("display: {output: ./game-event.json}", "display.output"),
         ("source: {poll_interval: .nan}", "source.poll_interval"),
         ("source: {type: mister}", "source.type"),
+        ("source: {type: mister_ssh}", "source.ssh_host"),
+        ("source: {type: mister_ssh, ssh_host: '-oProxyCommand=x'}", "source.ssh_host"),
+        ("source: {type: mister_ssh, ssh_host: mister, timeout: true}", "source.timeout"),
+        ("source: {type: mister_monitor, base_url: 'file:///tmp/test'}", "source.base_url"),
+        (
+            "source: {type: mister_monitor, base_url: 'http://user:password@host'}",
+            "source.base_url",
+        ),
+        ("source: {type: mister_monitor, base_url: 'http://mister:abc'}", "source.base_url"),
+        ("source: {type: mister_monitor, event_file: game.json}", "unknown fields"),
         ("artwork: {local_directory: false}", "artwork.local_directory"),
         ("source: {typo: false}", "unknown fields"),
         ("render: {background: red}", "render.background"),
@@ -57,3 +73,14 @@ def test_override_cannot_escape_artwork_directory(tmp_path: Path) -> None:
     (tmp_path / "mappings.yaml").write_text("arcade/example: ../outside.png")
     with pytest.raises(ConfigError, match="inside artwork"):
         load_config(config)
+
+
+def test_mister_source_settings(tmp_path: Path) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text("source: {type: mister_ssh, ssh_host: mister-box}")
+    assert load_config(config).source == SSHSettings("mister-box", 1.0, 3.0)
+    config.write_text(
+        "source: {type: mister_monitor, base_url: 'http://mister:8081/', "
+        "poll_interval: 0.5, timeout: 2}"
+    )
+    assert load_config(config).source == MonitorSettings("http://mister:8081", 0.5, 2.0)

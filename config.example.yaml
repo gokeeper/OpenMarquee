@@ -2,6 +2,13 @@ source:
   type: manual
   event_file: ./game-event.json
   poll_interval: 1.0
+# To use MiSTer, replace the source block above with one of these:
+# source:
+#   type: mister_ssh
+#   ssh_host: mister
+# source:
+#   type: mister_monitor
+#   base_url: http://mister:8081
 display:
   type: virtual
   width: 128

@@ -15,6 +15,26 @@ Local PNG and JPEG artwork can be resolved by convention or an explicit override
 
 Python 3.11 is the declared minimum. Runtime execution was verified on 3.14 only. CI and fresh-host deployment are pending. The prototype requires no runtime network access and uses local artwork directly. The persistent asset cache, ScreenScraper integration and physical LED driver remain later milestones. The panel model, measured dimensions, protocol, and hardware latency remain unverified. Project naming and the original-code license remain release decisions.
 
-## Next milestone
+## M2 MiSTer sources
 
-Use the read-only snapshot API in MiSTer Monitor v2.12.0 as the M2 candidate. Validate the installed version and anonymized menu, arcade, console and exit snapshots from the user's MiSTer before choosing state and identity mappings. Then test the adapter with the virtual display and verify game changes on the live system. [Pinned MiSTer Monitor review](integrations/mister-monitor.md)
+The daemon accepts `mister_ssh` and `mister_monitor` alongside `manual`. SSH reads stock MiSTer state over a persistent connection. Monitor reads its HTTP snapshot. Both produce the same game events and hold the previous frame during source failures. The optional `doctor --check-source` probe checks the selected integration. [Direct SSH](integrations/mister-ssh.md), [MiSTer Monitor](integrations/mister-monitor.md)
+
+All 66 tests passed with the pinned dependencies on Linux and Python 3.14. Both sources produced the expected virtual PNG through the CLI. The tests exercise SSH session reuse and recovery against a simulated MiSTer filesystem, and Monitor polling and recovery against a local HTTP server.
+
+### Live validation
+
+On December 6, 2026, both sources passed on a MiSTer running kernel `6.18.38-MiSTer` with a September 20, 2026 MiSTer binary. The HTTP test used MiSTer Monitor v2.12.0. The SSH adapter first passed with Monitor absent.
+
+- Both adapters detected the Galaga arcade MRA, the NES 240p Test Suite launched via MGL, and an NES ROM selected through the on-screen file picker. Equivalent states produced pixel-identical 128×32 PNGs.
+- Moving the highlight in the NES file picker and canceling the selection preserved the previous frame. Repeated polls of the same game produced one update per transition.
+- Terminating the SSH reader and pausing the Monitor server exercised both recovery paths. The daemons reconnected without rewriting the current frame, then both returned to idle when the MiSTer loaded its main menu.
+
+Example times from sending a launch command to seeing the local PNG update, with both poll intervals set to 250 ms. These are individual observations that include core loading time.
+
+| Transition | Direct SSH | MiSTer Monitor |
+| --- | ---: | ---: |
+| Galaga MRA | 2.13 s | 3.26 s |
+| NES 240p Test Suite via MGL | 1.66 s | 1.87 s |
+| Return to main menu | 1.31 s | 1.14 s |
+
+M2 passed its live validation for the arcade and NES paths above. SNES and other launch flows still need device testing. M3 is the ScreenScraper adapter and persistent artwork cache.

@@ -10,7 +10,7 @@ The preview uses Counterplay Games’ original Duelyst wordmark from the CC0 rel
 
 M0 and M1 deliver the installable CLI and an offline virtual display. The daemon skips duplicate games and identical frames, holds the last frame when the event file is missing or malformed, and retries failed display writes.
 
-The installed CLI and 48 automated tests passed on Linux with Python 3.14. MiSTer detection is the next milestone. It requires live game and menu snapshots, and physical LED panel support remains pending. [Milestone progress](docs/progress.md) · [MiSTer Monitor source review](docs/integrations/mister-monitor.md)
+The virtual display and manual source were verified on Linux with Python 3.14. Both MiSTer sources passed live tests for arcade and NES launches, browsing, return to the menu, and connection recovery. Physical LED panel validation is pending. [Milestone progress](docs/progress.md)
 
 ## Offline quickstart
 
@@ -46,6 +46,33 @@ Repeat with a new title to generate a new frame. A title without local artwork p
 
 `show` writes one frame and exits. Stop `run` before using `show` with the same output path.
 
+## Use a MiSTer as the game source
+
+Replace the `source` block in `config.yaml` with one of the following. The same artwork lookup and display settings apply to either source.
+
+**Direct SSH.** Enable `log_file_entry=1` in the active MiSTer INI. Set up and verify key-based SSH access, then use your SSH host name or config alias. The reader uses a single SSH session for each connected run. Live validation covered arcade MRA launches and NES ROM selections. SNES selection is available and pending live validation. [SSH setup and detection details](docs/integrations/mister-ssh.md)
+
+```yaml
+source:
+  type: mister_ssh
+  ssh_host: mister
+```
+
+**MiSTer Monitor.** If its server is running, point OpenMarquee at the Monitor base URL. OpenMarquee polls the server's current-game snapshot. [MiSTer Monitor setup and contract](docs/integrations/mister-monitor.md)
+
+```yaml
+source:
+  type: mister_monitor
+  base_url: http://mister:8081
+```
+
+```bash
+openmarquee doctor --config config.yaml --check-source
+openmarquee run --config config.yaml
+```
+
+Both sources default to a one-second `poll_interval` and a three-second `timeout`. An ambiguous state or connection loss holds the current frame. Set `idle.policy: blank` to blank the marquee when the MiSTer returns to its main menu.
+
 ## Configuration and artwork
 
 `doctor`, `show`, and `run` look for `$XDG_CONFIG_HOME/openmarquee/config.yaml` or `~/.config/openmarquee/config.yaml`. When that file is absent they use defaults relative to the working directory. An explicit `--config` overrides that lookup, and paths in the YAML are relative to that file. Standalone `render` uses the built-in defaults unless given `--config`. See [config.example.yaml](config.example.yaml) for available settings.
@@ -64,4 +91,4 @@ ruff format --check .
 python -m pytest
 ```
 
-The suite uses synthetic images and local files. Runtime dependencies are Pillow (MIT-CMU) and PyYAML (MIT).
+The suite uses synthetic images, local files and simulated MiSTer sources. Runtime dependencies are Pillow (MIT-CMU), PyYAML (MIT) and HTTPX (BSD-3-Clause).

@@ -1,7 +1,7 @@
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
@@ -48,7 +48,7 @@ class ManualSource:
             raise ValueError("event file exceeds 16 KiB")
         return data
 
-    async def events(self) -> AsyncIterator[GameEvent]:
+    async def events(self) -> AsyncGenerator[GameEvent, None]:
         last_data: bytes | None = None
         last_error: str | None = None
         while True:

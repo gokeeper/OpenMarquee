@@ -3,6 +3,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
+from urllib.parse import urlsplit
 
 import yaml  # type: ignore[import-untyped]
 
@@ -15,10 +16,29 @@ class ConfigError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
-class Config:
-    path: Path | None
+class ManualSettings:
     event_file: Path
     poll_interval: float
+
+
+@dataclass(frozen=True, slots=True)
+class SSHSettings:
+    ssh_host: str
+    poll_interval: float
+    timeout: float
+
+
+@dataclass(frozen=True, slots=True)
+class MonitorSettings:
+    base_url: str
+    poll_interval: float
+    timeout: float
+
+
+@dataclass(frozen=True, slots=True)
+class Config:
+    path: Path | None
+    source: ManualSettings | SSHSettings | MonitorSettings
     display: DisplaySpec
     output: Path
     artwork_directory: Path
@@ -78,6 +98,59 @@ def _load_overrides(path: Path) -> dict[str, Path]:
     return overrides
 
 
+def _seconds(value: object, field: str, maximum: float) -> float:
+    if (
+        not isinstance(value, (int, float))
+        or isinstance(value, bool)
+        or not 0.01 <= value <= maximum
+    ):
+        raise ConfigError(f"source.{field} must be between 0.01 and {maximum:g} seconds")
+    return float(value)
+
+
+def _monitor_url(value: object) -> str:
+    message = "source.base_url must be an HTTP(S) URL without credentials, query or fragment"
+    if not isinstance(value, str) or any(char.isspace() or ord(char) < 32 for char in value):
+        raise ConfigError(message)
+    try:
+        url = urlsplit(value)
+        if (
+            url.scheme not in {"http", "https"}
+            or not url.hostname
+            or url.username is not None
+            or "?" in value
+            or "#" in value
+            or "\\" in value
+            or url.port == 0
+        ):
+            raise ConfigError(message)
+    except ValueError:
+        raise ConfigError(message) from None
+    return value.rstrip("/")
+
+
+def _source_settings(value: object, base: Path) -> ManualSettings | SSHSettings | MonitorSettings:
+    source = _mapping(value, "source")
+    kind = source.get("type", "manual")
+    fields = {"type", "poll_interval"}
+    interval = _seconds(source.get("poll_interval", 1.0), "poll_interval", 3600)
+    if kind == "manual":
+        _mapping(source, "source", fields | {"event_file"})
+        event = _path(source.get("event_file", "./game-event.json"), "source.event_file", base)
+        return ManualSettings(event, interval)
+    if kind == "mister_ssh":
+        _mapping(source, "source", fields | {"ssh_host", "timeout"})
+        host = source.get("ssh_host")
+        if not isinstance(host, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,252}", host):
+            raise ConfigError("source.ssh_host must be an SSH host name or config alias")
+        return SSHSettings(host, interval, _seconds(source.get("timeout", 3.0), "timeout", 60))
+    if kind == "mister_monitor":
+        _mapping(source, "source", fields | {"base_url", "timeout"})
+        url = _monitor_url(source.get("base_url"))
+        return MonitorSettings(url, interval, _seconds(source.get("timeout", 3.0), "timeout", 60))
+    raise ConfigError("source.type must be manual, mister_ssh, or mister_monitor")
+
+
 def load_config(path: Path | None = None) -> Config:
     if path is None:
         xdg = Path(os.environ.get("XDG_CONFIG_HOME") or "~/.config").expanduser()
@@ -93,15 +166,13 @@ def load_config(path: Path | None = None) -> Config:
         "config",
         {"source", "display", "artwork", "render", "idle"},
     )
-    source = _mapping(data.get("source", {}), "source", {"type", "event_file", "poll_interval"})
+    source = _source_settings(data.get("source", {}), base)
     display = _mapping(data.get("display", {}), "display", {"type", "width", "height", "output"})
     artwork = _mapping(data.get("artwork", {}), "artwork", {"local_directory", "overrides"})
     render = _mapping(
         data.get("render", {}), "render", {"margin", "background", "fit", "font_path"}
     )
     idle = _mapping(data.get("idle", {}), "idle", {"policy"})
-    if source.get("type", "manual") != "manual":
-        raise ConfigError("source.type must be manual")
     if display.get("type", "virtual") != "virtual":
         raise ConfigError("display.type must be virtual")
     if render.get("fit", "contain") != "contain":
@@ -110,13 +181,6 @@ def load_config(path: Path | None = None) -> Config:
     if policy not in ("hold", "blank"):
         raise ConfigError("idle.policy must be hold or blank")
 
-    interval = source.get("poll_interval", 1.0)
-    if (
-        not isinstance(interval, (int, float))
-        or isinstance(interval, bool)
-        or not 0.01 <= interval <= 3600
-    ):
-        raise ConfigError("source.poll_interval must be between 0.01 and 3600 seconds")
     width, height = display.get("width", 128), display.get("height", 32)
     if type(width) is not int:
         raise ConfigError("display.width must be an integer")
@@ -134,12 +198,12 @@ def load_config(path: Path | None = None) -> Config:
         raise ConfigError("render.background must be a quoted '#RRGGBB' color")
     red, green, blue = bytes.fromhex(background[1:])
     font = _path(render["font_path"], "render.font_path", base) if "font_path" in render else None
-    event_file = _path(source.get("event_file", "./game-event.json"), "source.event_file", base)
     output = _path(display.get("output", "./preview.png"), "display.output", base)
     directory = _path(artwork.get("local_directory", "./artwork"), "artwork.local_directory", base)
     override_file = (
         _path(artwork["overrides"], "artwork.overrides", base) if "overrides" in artwork else None
     )
+    event_file = source.event_file if isinstance(source, ManualSettings) else None
     try:
         if any(
             input_path is not None and output.resolve() == input_path.resolve()
@@ -150,8 +214,7 @@ def load_config(path: Path | None = None) -> Config:
         raise ConfigError("unable to resolve configured file paths") from error
     return Config(
         path,
-        event_file,
-        float(interval),
+        source,
         spec,
         output,
         directory,
