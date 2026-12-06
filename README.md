@@ -1,6 +1,6 @@
 # OpenMarquee
 
-OpenMarquee turns game changes into arcade marquee images. The Linux prototype watches a local game event file, resolves artwork or renders the title, and writes an RGB PNG. The virtual display defaults to 128×32.
+OpenMarquee turns game changes into arcade marquee images. Run it on Linux with a MiSTer or a local game event file. It finds artwork or renders the game title and sends the result to a virtual PNG display or an iPixel Color BLE panel. Both default to 128×32.
 
 The ESP-IDF firmware for the Pocket-Dongle-S3 N16R8 provides board diagnostics and standalone MiSTer-to-iPixel operation. [Pocket-Dongle-S3 build and bench checklist](firmware/pocket-dongle-s3/README.md)
 
@@ -75,6 +75,17 @@ openmarquee run --config config.yaml
 
 Both sources default to a one-second `poll_interval` and a three-second `timeout`. An ambiguous state or connection loss holds the current frame. Set `idle.policy: blank` to blank the marquee when the MiSTer returns to its main menu.
 
+## Use an iPixel Color panel
+
+The BLE backend targets the 128×32 iPixel Color panel and has passed simulated transport tests. Physical validation is pending. Install the optional dependencies and scan for nearby candidates from Linux with BlueZ and a Bluetooth adapter. [Panel setup and compatibility](docs/integrations/ipixel-color.md)
+
+```bash
+pip install -c constraints.txt -e '.[ipixel]'
+openmarquee discover
+```
+
+Set `display.type: ipixel` and `display.address` to your panel's address in `config.yaml`. Remove `display.output` when switching from a virtual display. `openmarquee doctor --config config.yaml --check-display` queries the panel dimensions. Use the same `show` and `run` commands to display artwork on the panel.
+
 ## Configuration and artwork
 
 `doctor`, `show`, and `run` look for `$XDG_CONFIG_HOME/openmarquee/config.yaml` or `~/.config/openmarquee/config.yaml`. When that file is absent they use defaults relative to the working directory. An explicit `--config` overrides that lookup, and paths in the YAML are relative to that file. Standalone `render` uses the built-in defaults unless given `--config`. See [config.example.yaml](config.example.yaml) for available settings.
@@ -83,6 +94,19 @@ Both sources default to a one-second `poll_interval` and a three-second `timeout
 - Name artwork `artwork/<system>/<name>.png`, `.jpg` or `.jpeg`. The name comes from the MRA filename, ROM filename, or title, in that order. Filenames retain their original extension before the image extension. Keys use lowercase Unicode-normalized names and retain spaces. Reserved characters and non-ASCII bytes are percent-encoded. A region appends `~<region>`, as in `arcade/example.mra~jp.png`.
 - Set `artwork.overrides` to a YAML mapping file to point a key at a different image. For example, `"arcade/example game": custom/alternate.png` refers to `artwork/custom/alternate.png`. Mapping entries must stay inside the configured artwork directory. Restart the daemon after editing the config or override map.
 - PNG transparency is trimmed before scaling and composited onto the configured background. JPEG EXIF orientation is applied before fitting. Text uses Pillow's bundled font by default. Set `render.font_path` to a local TTF or OTF with the glyphs you need.
+
+## ScreenScraper and offline artwork
+
+OpenMarquee looks for local artwork first, then a cached image for the game. If ScreenScraper is enabled and the game can be matched, it downloads a wheel logo or marquee. Games without artwork fall back to title text. The cache is enabled by default and stores its database under `$XDG_CACHE_HOME/openmarquee` or `~/.cache/openmarquee`.
+
+ScreenScraper lookup is opt-in. Set `artwork.screenscraper.enabled: true` and supply approved developer credentials through `OPENMARQUEE_SS_DEV_ID` and `OPENMARQUEE_SS_DEV_PASSWORD`. Set it to `false` to use local artwork and cached downloads offline. [ScreenScraper setup and matching rules](docs/integrations/screenscraper.md)
+
+```bash
+openmarquee cache stats --config config.yaml
+openmarquee cache clear --scope frames --config config.yaml
+```
+
+The clear command also supports `assets`, `misses` and `all`. It operates on the OpenMarquee cache database.
 
 ## Development
 
@@ -93,4 +117,4 @@ ruff format --check .
 python -m pytest
 ```
 
-The suite uses synthetic images, local files and simulated MiSTer sources. Runtime dependencies are Pillow (MIT-CMU), PyYAML (MIT) and HTTPX (BSD-3-Clause).
+The suite uses synthetic images, local files and simulated MiSTer sources. Install `.[dev,ipixel]` to include the BLE transport tests. Runtime dependencies are Pillow (MIT-CMU), PyYAML (MIT) and HTTPX (BSD-3-Clause). The iPixel Color backend adds pypixelcolor (MIT) and Bleak (MIT).

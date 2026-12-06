@@ -4,17 +4,24 @@ import json
 import logging
 import os
 import signal
+import sqlite3
 import sys
 from collections.abc import AsyncIterable, AsyncIterator, Sequence
-from contextlib import aclosing
+from contextlib import AsyncExitStack, aclosing
 from datetime import UTC, datetime
 from pathlib import Path
 
+import httpx
 from PIL import Image
 
+from .artwork.cache import KINDS, ArtworkCache
 from .artwork.local import LocalArtwork
+from .artwork.resolver import ArtworkResolver
+from .artwork.screenscraper import ScreenScraper, credentials
 from .config import Config, ConfigError, ManualSettings, MonitorSettings, SSHSettings, load_config
 from .coordinator import Coordinator
+from .displays import ipixel
+from .displays.base import DisplayBackend
 from .displays.virtual import VirtualDisplay
 from .image_io import read_image_file, write_png
 from .models import IDENTITY_FIELDS, MAX_DIMENSION, DisplaySpec, GameEvent, GameIdentity
@@ -45,9 +52,18 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     doctor = commands.add_parser("doctor", help="validate configuration and local paths")
     doctor.add_argument("--check-source", action="store_true", help="probe the configured MiSTer")
+    doctor.add_argument("--check-display", action="store_true", help="read the panel dimensions")
+    commands.add_parser("discover", help="scan for nearby iPixel Color candidates")
     render = commands.add_parser("render", help="fit a PNG or JPEG onto an RGB canvas")
     show = commands.add_parser("show", help="display one manual game")
     run = commands.add_parser("run", help="watch the configured game source")
+    cache = commands.add_parser("cache", help="inspect or clear cached artwork")
+    cache_commands = cache.add_subparsers(dest="cache_command", required=True)
+    stats = cache_commands.add_parser("stats", help="show cached entry counts and data size")
+    clear = cache_commands.add_parser("clear", help="clear a selected part of the cache")
+    clear.add_argument("--scope", choices=(*KINDS, "all"), required=True)
+    for command in (stats, clear):
+        command.add_argument("--config", type=Path, help="configuration YAML file")
     for command in (doctor, render, show, run):
         command.add_argument("--config", type=Path, help="configuration YAML file")
     render.add_argument("--input", type=Path, required=True)
@@ -80,12 +96,27 @@ def _make_source(
     return ManualSource(settings.event_file, settings.poll_interval)
 
 
-def _doctor(config: Config, check_source: bool) -> None:
+def _make_display(config: Config) -> DisplayBackend:
+    if config.ipixel is not None:
+        return ipixel.IPixelDisplay(config.display, config.ipixel)
+    assert config.output is not None
+    return VirtualDisplay(config.display, config.output)
+
+
+async def _check_display(display: DisplayBackend) -> None:
+    try:
+        await display.connect()
+    finally:
+        await display.disconnect()
+
+
+def _doctor(config: Config, check_source: bool, check_display: bool) -> None:
     Renderer(config.display, config.render)
-    _check_directory(config.output.parent, os.W_OK, "display.output")
+    if config.output is not None:
+        _check_directory(config.output.parent, os.W_OK, "display.output")
+        if config.output.exists() and not config.output.is_file():
+            raise ConfigError("display.output must be a regular file")
     _check_directory(config.artwork_directory, os.R_OK, "artwork.local_directory")
-    if config.output.exists() and not config.output.is_file():
-        raise ConfigError("display.output must be a regular file")
     print(f"Configuration {config.path or '(defaults)'}")
     if isinstance(config.source, ManualSettings):
         event = config.source.event_file
@@ -104,8 +135,21 @@ def _doctor(config: Config, check_source: bool) -> None:
         if check_source and isinstance(source, (SSHSource, MonitorSource)):
             event_status = asyncio.run(source.probe())
             print(f"Source reachable, game state {event_status.state}")
-    print(f"Virtual display {config.display.width}x{config.display.height} RGB at {config.output}")
+    size = f"{config.display.width}x{config.display.height}"
+    if config.ipixel is not None:
+        display = _make_display(config)
+        print(f"iPixel Color display {size} RGB")
+        if check_display:
+            asyncio.run(_check_display(display))
+            print(f"Panel reachable, reported dimensions {size}")
+    else:
+        print(f"Virtual display {size} RGB at {config.output}")
     print(f"Local artwork {config.artwork_directory}")
+    if config.cache.enabled:
+        print(f"Artwork cache {config.cache.directory}")
+    if config.screenscraper.enabled:
+        status = "configured" if credentials() is not None else "credentials missing or incomplete"
+        print(f"ScreenScraper {status}")
 
 
 def _render(args: argparse.Namespace) -> None:
@@ -133,13 +177,43 @@ async def _one_game(game: GameIdentity) -> AsyncIterator[GameEvent]:
     yield GameEvent("playing", game, datetime.now(UTC))
 
 
-async def _run(config: Config, events: AsyncIterable[GameEvent]) -> None:
-    coordinator = Coordinator(
-        LocalArtwork(config.artwork_directory, config.overrides),
-        Renderer(config.display, config.render),
-        VirtualDisplay(config.display, config.output),
-        config.idle_policy,
+def _cache(config: Config) -> ArtworkCache:
+    settings = config.cache
+    return ArtworkCache(
+        settings.directory,
+        settings.max_size_mb * 1024 * 1024,
+        settings.max_age_days * 86_400,
+        settings.negative_ttl_seconds,
     )
+
+
+async def _run(config: Config, events: AsyncIterable[GameEvent]) -> None:
+    async with AsyncExitStack() as stack:
+        provider = None
+        if config.screenscraper.enabled:
+            if (auth := credentials()) is not None:
+                client = await stack.enter_async_context(httpx.AsyncClient(trust_env=False))
+                provider = ScreenScraper(client, auth)
+            else:
+                logging.getLogger(__name__).warning("screenscraper_credentials_unavailable")
+        cache = _cache(config) if config.cache.enabled else None
+        artwork = ArtworkResolver(
+            LocalArtwork(config.artwork_directory, config.overrides),
+            cache,
+            config.screenscraper,
+            provider,
+        )
+        coordinator = Coordinator(
+            artwork,
+            Renderer(config.display, config.render),
+            _make_display(config),
+            config.idle_policy,
+            cache,
+        )
+        await _coordinate(coordinator, events)
+
+
+async def _coordinate(coordinator: Coordinator, events: AsyncIterable[GameEvent]) -> None:
     loop = asyncio.get_running_loop()
     task = asyncio.current_task()
     terminating = False
@@ -171,21 +245,40 @@ def main(argv: Sequence[str] | None = None) -> int:
     handler.setFormatter(JsonLogFormatter())
     logging.basicConfig(level=logging.INFO, handlers=[handler])
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    # The upstream BLE libraries include the private device address in log messages.
+    logging.getLogger("pypixelcolor").setLevel(logging.CRITICAL)
+    logging.getLogger("bleak").setLevel(logging.CRITICAL)
     try:
         if args.command == "render":
             _render(args)
             return 0
+        if args.command == "discover":
+            devices = asyncio.run(ipixel.discover())
+            for address, name in devices:
+                print(f"{address} {json.dumps(name, ensure_ascii=False)}")
+            if not devices:
+                print("No iPixel Color candidates found")
+            return 0
         config = load_config(args.config)
         if args.command == "doctor":
-            _doctor(config, args.check_source)
+            _doctor(config, args.check_source, args.check_display)
+        elif args.command == "cache":
+            cache = _cache(config)
+            if args.cache_command == "stats":
+                print(json.dumps(cache.stats(), sort_keys=True))
+            else:
+                print(f"Cleared {cache.clear(args.scope)} cache entries")
         elif args.command == "show":
             identity = {field: getattr(args, field) for field in IDENTITY_FIELDS}
             game = GameIdentity("manual", **identity)
             asyncio.run(_run(config, _one_game(game)))
-            print(f"Wrote {game.title} marquee to {config.output}")
+            if config.ipixel is not None:
+                print(f"Displayed {game.title} on the iPixel Color panel")
+            else:
+                print(f"Wrote {game.title} marquee to {config.output}")
         else:
             asyncio.run(_run_source(config, _make_source(config.source)))
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, sqlite3.Error) as error:
         print(f"openmarquee: {error}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

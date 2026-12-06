@@ -14,9 +14,28 @@ display:
   width: 128
   height: 32
   output: ./preview.png
+# To use a BLE panel, install the ipixel extra, then replace the display block:
+# display:
+#   type: ipixel
+#   address: '00:00:00:00:00:00' # Replace with the panel's Bluetooth address.
+#   width: 128
+#   height: 32
+#   brightness: 25 # Optional, 0 to 100.
 artwork:
   local_directory: ./artwork
   # overrides: ./artwork-overrides.yaml
+  media_priority: [wheel, marquee]
+  screenscraper:
+    enabled: false
+    region_preferences: [jp, us, wor]
+    # game_ids:
+    #   "arcade/example.mra": 1234
+cache:
+  enabled: true
+  max_size_mb: 512
+  max_age_days: 30
+  negative_ttl_seconds: 600
+  # directory: ./.cache/openmarquee
 render:
   margin: 1
   background: '#000000'

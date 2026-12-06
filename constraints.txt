@@ -14,3 +14,8 @@ iniconfig==2.3.0
 packaging==26.0
 pluggy==1.6.0
 Pygments==2.20.0
+# Optional iPixel Color backend.
+pypixelcolor==0.5.0
+bleak==3.1.0
+crccheck==1.3.1
+dbus-fast==5.2.0; sys_platform == "linux"

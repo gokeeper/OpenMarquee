@@ -4,6 +4,7 @@ import pytest
 
 from openmarquee.config import (
     ConfigError,
+    IPixelSettings,
     ManualSettings,
     MonitorSettings,
     SSHSettings,
@@ -39,6 +40,13 @@ def test_xdg_config_and_relative_paths(tmp_path: Path, monkeypatch: pytest.Monke
         ("display: {height: zero}", "display.height"),
         ("display: {width: 1}\nrender: {margin: 1}", "render.margin"),
         ("display: {output: ./game-event.json}", "display.output"),
+        ("display: {type: ipixel}", "display.address"),
+        ("display: {type: ipixel, address: invalid}", "display.address"),
+        (
+            "display: {type: ipixel, address: '11:22:33:44:55:66', brightness: true}",
+            "display.brightness",
+        ),
+        ("display: {type: ipixel, output: frame.png}", "unknown fields"),
         ("source: {poll_interval: .nan}", "source.poll_interval"),
         ("source: {type: mister}", "source.type"),
         ("source: {type: mister_ssh}", "source.ssh_host"),
@@ -73,6 +81,15 @@ def test_override_cannot_escape_artwork_directory(tmp_path: Path) -> None:
     (tmp_path / "mappings.yaml").write_text("arcade/example: ../outside.png")
     with pytest.raises(ConfigError, match="inside artwork"):
         load_config(config)
+
+
+def test_ipixel_settings(tmp_path: Path) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text("display: {type: ipixel, address: 'ab:cd:12:34:56:78', brightness: 0}")
+    settings = load_config(config)
+    assert settings.ipixel == IPixelSettings("AB:CD:12:34:56:78", 0)
+    assert settings.display == DisplaySpec(128, 32)
+    assert settings.output is None
 
 
 def test_mister_source_settings(tmp_path: Path) -> None:

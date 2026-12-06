@@ -36,15 +36,41 @@ class MonitorSettings:
 
 
 @dataclass(frozen=True, slots=True)
+class ScreenScraperSettings:
+    enabled: bool
+    region_preferences: tuple[str, ...]
+    media_priority: tuple[str, ...]
+    game_ids: dict[str, int]
+
+
+@dataclass(frozen=True, slots=True)
+class CacheSettings:
+    enabled: bool
+    directory: Path
+    max_size_mb: int
+    max_age_days: int
+    negative_ttl_seconds: int
+
+
+@dataclass(frozen=True, slots=True)
+class IPixelSettings:
+    address: str
+    brightness: int | None
+
+
+@dataclass(frozen=True, slots=True)
 class Config:
     path: Path | None
     source: ManualSettings | SSHSettings | MonitorSettings
     display: DisplaySpec
-    output: Path
+    output: Path | None
     artwork_directory: Path
     overrides: dict[str, Path]
     render: RenderSettings
     idle_policy: IdlePolicy
+    screenscraper: ScreenScraperSettings
+    cache: CacheSettings
+    ipixel: IPixelSettings | None = None
 
 
 def _mapping(value: object, name: str, fields: set[str] | None = None) -> dict[str, object]:
@@ -151,6 +177,77 @@ def _source_settings(value: object, base: Path) -> ManualSettings | SSHSettings 
     raise ConfigError("source.type must be manual, mister_ssh, or mister_monitor")
 
 
+def _enabled(value: object, field: str) -> bool:
+    if not isinstance(value, bool):
+        raise ConfigError(f"{field} must be true or false")
+    return value
+
+
+def _positive_integer(value: object, field: str, max_value: int) -> int:
+    if type(value) is not int or not 1 <= value <= max_value:
+        raise ConfigError(f"{field} must be an integer from 1 to {max_value}")
+    return value
+
+
+def _priority(value: object, field: str, pattern: str) -> tuple[str, ...]:
+    if (
+        not isinstance(value, list)
+        or not value
+        or any(not isinstance(item, str) or not re.fullmatch(pattern, item) for item in value)
+    ):
+        raise ConfigError(f"{field} contains an invalid preference")
+    return tuple(dict.fromkeys(value))
+
+
+def _screenscraper_settings(artwork: dict[str, object]) -> ScreenScraperSettings:
+    settings = _mapping(
+        artwork.get("screenscraper", {}),
+        "artwork.screenscraper",
+        {"enabled", "region_preferences", "game_ids"},
+    )
+    ids = _mapping(settings.get("game_ids", {}), "artwork.screenscraper.game_ids")
+    game_ids = {
+        key: _positive_integer(value, "artwork.screenscraper.game_ids value", 2**31 - 1)
+        for key, value in ids.items()
+    }
+    if any(not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}/[^/]+", key) for key in game_ids):
+        raise ConfigError("artwork.screenscraper.game_ids keys must use the system/name convention")
+    return ScreenScraperSettings(
+        _enabled(settings.get("enabled", False), "artwork.screenscraper.enabled"),
+        _priority(
+            settings.get("region_preferences", ["jp", "us", "wor"]),
+            "artwork.screenscraper.region_preferences",
+            r"[a-z0-9]{2,8}",
+        ),
+        _priority(
+            artwork.get("media_priority", ["wheel", "marquee"]),
+            "artwork.media_priority",
+            r"wheel|wheel-hd|marquee",
+        ),
+        game_ids,
+    )
+
+
+def _cache_settings(value: object, base: Path) -> CacheSettings:
+    settings = _mapping(
+        value,
+        "cache",
+        {"enabled", "directory", "max_size_mb", "max_age_days", "negative_ttl_seconds"},
+    )
+    xdg = Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser()
+    if not xdg.is_absolute():
+        xdg = Path.home() / ".cache"
+    return CacheSettings(
+        _enabled(settings.get("enabled", True), "cache.enabled"),
+        _path(settings.get("directory", str(xdg / "openmarquee")), "cache.directory", base),
+        _positive_integer(settings.get("max_size_mb", 512), "cache.max_size_mb", 16_384),
+        _positive_integer(settings.get("max_age_days", 30), "cache.max_age_days", 3650),
+        _positive_integer(
+            settings.get("negative_ttl_seconds", 600), "cache.negative_ttl_seconds", 86400
+        ),
+    )
+
+
 def load_config(path: Path | None = None) -> Config:
     if path is None:
         xdg = Path(os.environ.get("XDG_CONFIG_HOME") or "~/.config").expanduser()
@@ -164,17 +261,41 @@ def load_config(path: Path | None = None) -> Config:
     data = _mapping(
         _yaml_file(path) if path else {},
         "config",
-        {"source", "display", "artwork", "render", "idle"},
+        {"source", "display", "artwork", "render", "idle", "cache"},
     )
     source = _source_settings(data.get("source", {}), base)
-    display = _mapping(data.get("display", {}), "display", {"type", "width", "height", "output"})
-    artwork = _mapping(data.get("artwork", {}), "artwork", {"local_directory", "overrides"})
+    display = _mapping(data.get("display", {}), "display")
+    display_fields = {"type", "width", "height"}
+    output = None
+    ipixel = None
+    match display.get("type", "virtual"):
+        case "virtual":
+            _mapping(display, "display", display_fields | {"output"})
+            output = _path(display.get("output", "./preview.png"), "display.output", base)
+        case "ipixel":
+            _mapping(display, "display", display_fields | {"address", "brightness"})
+            address = display.get("address")
+            if not isinstance(address, str) or not re.fullmatch(
+                r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", address
+            ):
+                raise ConfigError("display.address must be a Bluetooth MAC address")
+            brightness = display.get("brightness")
+            if brightness is not None and (
+                type(brightness) is not int or not 0 <= brightness <= 100
+            ):
+                raise ConfigError("display.brightness must be an integer from 0 to 100")
+            ipixel = IPixelSettings(address.upper(), brightness)
+        case _:
+            raise ConfigError("display.type must be virtual or ipixel")
+    artwork = _mapping(
+        data.get("artwork", {}),
+        "artwork",
+        {"local_directory", "overrides", "screenscraper", "media_priority"},
+    )
     render = _mapping(
         data.get("render", {}), "render", {"margin", "background", "fit", "font_path"}
     )
     idle = _mapping(data.get("idle", {}), "idle", {"policy"})
-    if display.get("type", "virtual") != "virtual":
-        raise ConfigError("display.type must be virtual")
     if render.get("fit", "contain") != "contain":
         raise ConfigError("render.fit must be contain")
     policy = idle.get("policy", "hold")
@@ -198,14 +319,13 @@ def load_config(path: Path | None = None) -> Config:
         raise ConfigError("render.background must be a quoted '#RRGGBB' color")
     red, green, blue = bytes.fromhex(background[1:])
     font = _path(render["font_path"], "render.font_path", base) if "font_path" in render else None
-    output = _path(display.get("output", "./preview.png"), "display.output", base)
     directory = _path(artwork.get("local_directory", "./artwork"), "artwork.local_directory", base)
     override_file = (
         _path(artwork["overrides"], "artwork.overrides", base) if "overrides" in artwork else None
     )
     event_file = source.event_file if isinstance(source, ManualSettings) else None
     try:
-        if any(
+        if output is not None and any(
             input_path is not None and output.resolve() == input_path.resolve()
             for input_path in (event_file, path, font, override_file)
         ):
@@ -221,4 +341,7 @@ def load_config(path: Path | None = None) -> Config:
         _load_overrides(override_file) if override_file else {},
         RenderSettings(margin, (red, green, blue), font),
         cast(IdlePolicy, policy),
+        _screenscraper_settings(artwork),
+        _cache_settings(data.get("cache", {}), base),
+        ipixel,
     )

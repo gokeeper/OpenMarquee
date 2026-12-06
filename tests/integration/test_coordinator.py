@@ -3,6 +3,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
 from PIL import Image
 
 from openmarquee.artwork.base import ArtworkResult
@@ -172,5 +173,46 @@ def test_inflight_upload_finishes_before_latest_frame(tmp_path: Path) -> None:
             renderer.text("First Game").tobytes(),
             renderer.text("Newest Game").tobytes(),
         ]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("idle", [False, True])
+def test_disconnected_display_replays_when_source_is_quiet(
+    idle: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("openmarquee.coordinator.LINK_CHECK_INTERVAL", 0.01)
+
+    async def scenario() -> None:
+        artwork = Artwork()
+        frames: asyncio.Queue[bytes] = asyncio.Queue()
+
+        class Display:
+            is_connected = False
+
+            async def connect(self) -> None:
+                self.is_connected = True
+
+            async def show(self, frame: Image.Image) -> None:
+                await frames.put(frame.tobytes())
+
+            async def disconnect(self) -> None:
+                self.is_connected = False
+
+        display = Display()
+
+        async def events() -> AsyncIterator[GameEvent]:
+            yield playing("Replay")
+            initial = await frames.get()
+            if idle:
+                yield GameEvent("idle", None, datetime.now(UTC))
+            await asyncio.sleep(0.03)
+            display.is_connected = False
+            assert await frames.get() == initial
+
+        await asyncio.wait_for(
+            Coordinator(artwork, Renderer(DisplaySpec()), display).run(events()), 2
+        )
+        assert artwork.requests == ["Replay"]
 
     asyncio.run(scenario())

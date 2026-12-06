@@ -16,6 +16,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=9,<10", "ruff>=0.15,<0.16"]
+ipixel = ["pypixelcolor==0.5.0", "bleak>=3.1,<4"]
 
 [project.scripts]
 openmarquee = "openmarquee.cli:main"

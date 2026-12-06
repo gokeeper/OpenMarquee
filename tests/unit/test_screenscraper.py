@@ -1,0 +1,160 @@
+import asyncio
+import json
+from io import BytesIO
+
+import httpx
+import pytest
+from PIL import Image
+
+from openmarquee.artwork import screenscraper
+from openmarquee.artwork.screenscraper import LookupUnavailable, ScreenScraper
+from openmarquee.models import GameIdentity
+
+GAME = GameIdentity("mister", "nes", "Example")
+AUTH = {"devid": "mock-id", "devpassword": "mock-secret", "softname": "OpenMarquee"}
+PREFS = ("jp", "us", "wor")
+MEDIA = ("wheel", "marquee")
+
+
+def entry(game_id: int, *, system_id: int = 3, title: str = "Example") -> dict:
+    return {
+        "id": str(game_id),
+        "systeme": {"id": str(system_id)},
+        "noms": [{"region": "us", "text": title}],
+        "medias": [
+            {"type": "wheel", "region": "us", "url": "https://ignored.invalid/media"},
+            {"type": "wheel", "region": "jp"},
+            {"type": "marquee"},
+        ],
+    }
+
+
+def response(payload: dict) -> httpx.Response:
+    return httpx.Response(200, stream=httpx.ByteStream(json.dumps({"response": payload}).encode()))
+
+
+def test_unique_match_and_region_fallback_use_only_official_endpoints() -> None:
+    requests = []
+    image = BytesIO()
+    Image.new("RGB", (3, 1), "red").save(image, "PNG")
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path.endswith("jeuRecherche.php"):
+            assert request.url.params["systemeid"] == "3"
+            assert request.url.params["recherche"] == "Example"
+            return response(
+                {"jeux": [entry(100, system_id=4), entry(101), entry(102, title="Other")]}
+            )
+        assert request.url.path.endswith("mediaJeu.php")
+        assert request.url.params["jeuid"] == "101"
+        if request.url.params["media"] == "wheel(jp)":
+            return httpx.Response(200, stream=httpx.ByteStream(b"NOMEDIA"))
+        assert request.url.params["media"] == "wheel(us)"
+        return httpx.Response(200, stream=httpx.ByteStream(image.getvalue()))
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            asset = await ScreenScraper(client, AUTH).lookup(GAME, None, PREFS, MEDIA)
+        assert asset is not None and asset.region == "us"
+        assert asset.media_type == "image/png" and asset.provenance.endswith("gameid=101")
+        assert len(requests) == 3
+        assert {request.url.host for request in requests} == {"api.screenscraper.fr"}
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("entries", [[], [entry(1, title="Similar Example")], [entry(1), entry(2)]])
+def test_missing_and_ambiguous_titles_skip_downloads(entries: list[dict]) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("jeuRecherche.php")
+        return response({"jeux": entries})
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            assert await ScreenScraper(client, AUTH).lookup(GAME, None, PREFS, MEDIA) is None
+
+    asyncio.run(scenario())
+
+
+def test_explicit_id_reads_details_and_honors_reported_daily_quota() -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("jeuInfos.php")
+        assert request.url.params["gameid"] == "101"
+        assert "romnom" not in request.url.params
+        return response(
+            {
+                "jeu": entry(101),
+                "ssuser": {"requeststoday": "10", "maxrequestsperday": "10"},
+            }
+        )
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            with pytest.raises(LookupUnavailable, match="daily_quota"):
+                await ScreenScraper(client, AUTH).lookup(GAME, 101, PREFS, MEDIA)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("status", "failure"),
+    [
+        (429, "rate_limit"),
+        (430, "daily_quota"),
+        (403, "credentials_or_client_rejected"),
+        (302, "http_302"),
+        (503, "http_503"),
+    ],
+)
+def test_errors_back_off_and_never_follow_redirects(status: int, failure: str) -> None:
+    calls = 0
+
+    def handle(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            status, headers={"Retry-After": "120", "Location": "https://untrusted.invalid"}
+        )
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            provider = ScreenScraper(client, AUTH)
+            with pytest.raises(LookupUnavailable, match=failure):
+                await provider.lookup(GAME, None, PREFS, MEDIA)
+            with pytest.raises(LookupUnavailable, match="backoff"):
+                await provider.lookup(GAME, None, PREFS, MEDIA)
+        assert calls == 1
+
+    asyncio.run(scenario())
+
+
+def test_retry_after_expires_and_network_error_does_not_look_like_a_miss(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 20.0
+    monkeypatch.setattr(screenscraper, "monotonic", lambda: now)
+    calls = 0
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(429, headers={"Retry-After": "120"})
+        raise httpx.ConnectError("connection refused", request=request)
+
+    async def scenario() -> None:
+        nonlocal now
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            provider = ScreenScraper(client, AUTH)
+            with pytest.raises(LookupUnavailable, match="rate_limit"):
+                await provider.lookup(GAME, None, PREFS, MEDIA)
+            now = 139
+            with pytest.raises(LookupUnavailable, match="backoff"):
+                await provider.lookup(GAME, None, PREFS, MEDIA)
+            now = 141
+            with pytest.raises(LookupUnavailable, match="connection_error"):
+                await provider.lookup(GAME, None, PREFS, MEDIA)
+        assert calls == 2
+
+    asyncio.run(scenario())

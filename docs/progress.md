@@ -37,7 +37,19 @@ Example times from sending a launch command to seeing the local PNG update, with
 | NES 240p Test Suite via MGL | 1.66 s | 1.87 s |
 | Return to main menu | 1.31 s | 1.14 s |
 
-M2 passed its live validation for the arcade and NES paths above. SNES and other launch flows still need device testing. M3 is the ScreenScraper adapter and persistent artwork cache.
+M2 passed its live validation for the arcade and NES paths above. SNES and other launch flows still need device testing. M2 was committed separately as `f9ade1c`.
+
+## M3 ScreenScraper and artwork cache
+
+The optional ScreenScraper provider uses explicit game IDs or unique exact title matches for arcade, NES, and SNES. The persistent cache stores artwork and provenance, short-lived misses, and rendered frames. Local artwork remains the first choice. A cache hit can serve the marquee across process restarts even with remote lookup disabled. [ScreenScraper configuration](integrations/screenscraper.md)
+
+All 82 tests passed with the pinned dependencies. Verification uses synthetic artwork and mocked API responses. A fresh CLI process with network access blocked can render a cached game, honor local overrides and display dimensions, and fall back to text for an uncached game. Live ScreenScraper verification is pending approved developer credentials.
+
+## M4 iPixel Color display
+
+The confirmed target is a 128×32 flexible iPixel Color panel. The Linux backend accepts a configured Bluetooth address, verifies the reported dimensions before uploading, and waits for the panel's transfer acknowledgments. The optional `discover` command scans for candidates and `doctor --check-display` queries the configured panel. The daemon keeps the BLE session open and replays the latest frame after connection loss. [iPixel Color setup](integrations/ipixel-color.md)
+
+All 93 tests passed with the BLE extra available. The CLI tests exercise the pinned upstream driver against simulated BLE responses. They cover the connection probe, PNG transfer, failure when acknowledgments are missing, and rejection of a panel that reports the wrong dimensions. Coordinator tests cover reconnecting while the source stays quiet, including idle hold. Physical orientation, power-cycle behavior, and end-to-end update latency remain pending the panel's arrival.
 
 ## Pocket-Dongle-S3 firmware
 

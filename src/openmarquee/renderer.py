@@ -1,13 +1,12 @@
 from dataclasses import dataclass
-from io import BytesIO
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFont
 
-from .image_io import MAX_IMAGE_BYTES, ImageInputError
+from .image_io import decode_artwork
 from .models import DisplaySpec
 
-MAX_IMAGE_PIXELS = 16_000_000
+IMAGE_RENDER_VERSION = 1
 Font = ImageFont.FreeTypeFont | ImageFont.ImageFont
 Bounds = tuple[float, float, float, float]
 
@@ -46,18 +45,7 @@ class Renderer:
         return Image.new("RGB", (self.spec.width, self.spec.height), self.settings.background)
 
     def image(self, data: bytes) -> Image.Image:
-        if len(data) > MAX_IMAGE_BYTES:
-            raise ImageInputError("image exceeds 16 MiB")
-        try:
-            with Image.open(BytesIO(data), formats=("PNG", "JPEG")) as source:
-                if source.width * source.height > MAX_IMAGE_PIXELS:
-                    raise ImageInputError("image exceeds 16 megapixels")
-                art = ImageOps.exif_transpose(source).convert("RGBA")
-        except ImageInputError:
-            raise
-        except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as error:
-            raise ImageInputError("cannot decode PNG or JPEG artwork") from error
-
+        art, _ = decode_artwork(data)
         canvas = self.blank()
         bounds = art.getbbox()
         if bounds is None:

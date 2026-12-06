@@ -1,18 +1,22 @@
 import asyncio
 import hashlib
 import logging
+import random
 from collections.abc import AsyncIterable
 from time import monotonic
 
 from PIL import Image
+from PIL import __version__ as pillow_version
 
-from .artwork.base import ArtworkProvider
-from .displays.base import DisplayBackend
+from .artwork.base import ArtworkProvider, ArtworkResult
+from .artwork.cache import ArtworkCache, cache_key
+from .displays.base import ConnectionAwareDisplay, DisplayBackend, DisplayConfigurationError
 from .image_io import ImageInputError
 from .models import GameEvent, GameIdentity, IdlePolicy
-from .renderer import Renderer
+from .renderer import IMAGE_RENDER_VERSION, Renderer
 
 log = logging.getLogger(__name__)
+LINK_CHECK_INTERVAL = 1.0
 
 
 class Coordinator:
@@ -22,11 +26,13 @@ class Coordinator:
         renderer: Renderer,
         display: DisplayBackend,
         idle_policy: IdlePolicy = "hold",
+        cache: ArtworkCache | None = None,
     ) -> None:
         self.artwork = artwork
         self.renderer = renderer
         self.display = display
         self.idle_policy = idle_policy
+        self.cache = cache
 
     async def _prepare(self, event: GameEvent) -> Image.Image | None:
         game = event.game
@@ -44,10 +50,33 @@ class Coordinator:
         try:
             asset = await self.artwork.resolve(game)
             if asset is not None:
-                return await asyncio.to_thread(self.renderer.image, asset.data), asset.provider
+                return await asyncio.to_thread(self._render_asset, asset), asset.provider
         except (OSError, ImageInputError) as error:
             log.warning("artwork_unavailable", extra={"details": {"error": type(error).__name__}})
         return await asyncio.to_thread(self.renderer.text, game.title), "text"
+
+    def _render_asset(self, asset: ArtworkResult) -> Image.Image:
+        if self.cache is None:
+            return self.renderer.image(asset.data)
+        spec = self.renderer.spec
+        settings = self.renderer.settings
+        size = (spec.width, spec.height)
+        key = cache_key(
+            IMAGE_RENDER_VERSION,
+            pillow_version,
+            hashlib.sha256(asset.data).hexdigest(),
+            size,
+            settings.margin,
+            settings.background,
+            spec.color_mode,
+        )
+        if (pixels := self.cache.frame(key)) is not None and len(
+            pixels
+        ) == spec.width * spec.height * 3:
+            return Image.frombytes(spec.color_mode, size, pixels)
+        frame = self.renderer.image(asset.data)
+        self.cache.store_frame(key, frame.tobytes())
+        return frame
 
     async def _disconnect(self) -> None:
         try:
@@ -100,32 +129,51 @@ class Coordinator:
         connected = False
         last_hash: bytes | None = None
         processed: GameEvent | None = None
-        failure: OSError | None = None
+        desired: tuple[Image.Image, bytes] | None = None
+        displayed: tuple[Image.Image, bytes] | None = None
+        failure: OSError | DisplayConfigurationError | None = None
+        link = self.display if isinstance(self.display, ConnectionAwareDisplay) else None
         try:
             async with asyncio.TaskGroup() as group:
-                group.create_task(receive())
-                while not (finished and latest is processed):
-                    await changed.wait()
+                receiver = group.create_task(receive())
+                while failure is None and not (finished and latest is processed):
+                    if link is not None and connected:
+                        # The driver updates local connection state from the BLE callback.
+                        try:
+                            await asyncio.wait_for(changed.wait(), timeout=LINK_CHECK_INTERVAL)
+                        except TimeoutError:
+                            pass
+                        if not link.is_connected:
+                            await self._disconnect()
+                            connected = False
+                            last_hash = None
+                    else:
+                        await changed.wait()
                     changed.clear()
                     event = latest
-                    if event is processed or event is None:
+                    if event is None:
                         continue
-                    preparing = asyncio.create_task(self._prepare(event))
-                    try:
-                        frame = await preparing
-                    except asyncio.CancelledError:
-                        task = asyncio.current_task()
-                        if task is not None and task.cancelling():
-                            raise
+                    if event is not processed:
+                        preparing = asyncio.create_task(self._prepare(event))
+                        try:
+                            frame = await preparing
+                        except asyncio.CancelledError:
+                            task = asyncio.current_task()
+                            if task is not None and task.cancelling():
+                                raise
+                            continue
+                        finally:
+                            preparing = None
+                        if latest is not event:
+                            continue
+                        processed = event
+                        if frame is None:
+                            desired = displayed if link is not None else None
+                        else:
+                            desired = (frame, hashlib.sha256(frame.tobytes()).digest())
+                    if desired is None:
                         continue
-                    finally:
-                        preparing = None
-                    if latest is not event:
-                        continue
-                    processed = event
-                    if frame is None:
-                        continue
-                    digest = hashlib.sha256(frame.tobytes()).digest()
+                    frame, digest = desired
                     attempt = 0
                     while latest is event and digest != last_hash:
                         try:
@@ -140,6 +188,7 @@ class Coordinator:
                                 await asyncio.gather(upload, return_exceptions=True)
                                 raise
                             if uploaded:
+                                displayed = desired
                                 last_hash = digest
                                 log.info(
                                     "frame_displayed",
@@ -149,6 +198,12 @@ class Coordinator:
                                         }
                                     },
                                 )
+                            break
+                        except DisplayConfigurationError as error:
+                            await self._disconnect()
+                            connected = False
+                            failure = error
+                            receiver.cancel()
                             break
                         except OSError as error:
                             attempt += 1
@@ -170,6 +225,8 @@ class Coordinator:
                                 failure = error
                                 break
                             delay = min(0.25 * 2 ** min(attempt - 1, 5), 5.0)
+                            if link is not None:
+                                delay *= random.uniform(0.8, 1.0)
                             try:
                                 await asyncio.wait_for(changed.wait(), timeout=delay)
                             except TimeoutError:
