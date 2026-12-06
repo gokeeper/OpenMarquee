@@ -1,0 +1,508 @@
+#include "artwork.h"
+#include "board.h"
+#include "config.h"
+#include "font.h"
+#include "mister.h"
+#include "panel.h"
+
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <time.h>
+#include "driver/usb_serial_jtag.h"
+#include "driver/usb_serial_jtag_vfs.h"
+#include "esp_chip_info.h"
+#include "esp_check.h"
+#include "esp_flash.h"
+#include "esp_heap_caps.h"
+#include "esp_netif_sntp.h"
+#include "esp_psram.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "nvs_flash.h"
+
+enum { WIFI_SETUP, WIFI_JOINING, WIFI_ONLINE, WIFI_RETRY, WIFI_ERROR };
+enum { SOURCE_WAITING, SOURCE_UNAVAILABLE, SOURCE_PENDING, SOURCE_MENU, SOURCE_GAME };
+enum { PANEL_SETUP, PANEL_CONNECTING, PANEL_READY, PANEL_SENT, PANEL_RETRY, PANEL_ERROR };
+enum { ART_WAITING, ART_TITLE, ART_CACHE, ART_LIVE };
+enum { SCAN_RUNNING = -2, SCAN_FAILED = -1 };
+enum { USB_LINE_SIZE = 8192 };
+#define SECONDS(value) (INT64_C(1000000) * (value))
+
+static const char *TAG = "openmarquee";
+static bool diagnostic, lcd_ok, sd_ok, usb_ok, usb_driver;
+static _Atomic int wifi_state, scan_result = SCAN_RUNNING, source_state, panel_state, art_state;
+static _Atomic int wifi_reason;
+static _Atomic unsigned active_generation;
+static TaskHandle_t panel_worker;
+static QueueHandle_t art_jobs;
+static SemaphoreHandle_t display_lock;
+static char display_title[1025];
+static frame_t *latest_frame;
+static unsigned latest_revision;
+static char usb_line[USB_LINE_SIZE];
+
+typedef struct { game_t game; unsigned generation; } artwork_job_t;
+
+static void wifi_event(void *arg, esp_event_base_t base, int32_t event, void *data)
+{
+    (void)arg;
+    if (base == IP_EVENT && event == IP_EVENT_STA_GOT_IP) {
+        const ip_event_got_ip_t *ip = data;
+        wifi_state = WIFI_ONLINE;
+        printf("Wi-Fi PASS. IP " IPSTR "\n", IP2STR(&ip->ip_info.ip));
+    } else if (base == WIFI_EVENT && event == WIFI_EVENT_STA_DISCONNECTED) {
+        const wifi_event_sta_disconnected_t *disconnected = data;
+        wifi_reason = disconnected->reason;
+        wifi_state = WIFI_RETRY;
+    }
+}
+
+static esp_err_t wifi_init(void)
+{
+    if (!*device_config->wifi_ssid) return ESP_OK;
+    wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "netif");
+    ESP_RETURN_ON_ERROR(esp_event_loop_create_default(), TAG, "event loop");
+    if (!esp_netif_create_default_wifi_sta()) return ESP_ERR_NO_MEM;
+    ESP_RETURN_ON_ERROR(esp_wifi_init(&init), TAG, "Wi-Fi init");
+    ESP_RETURN_ON_ERROR(esp_wifi_set_storage(WIFI_STORAGE_RAM), TAG, "Wi-Fi storage");
+    ESP_RETURN_ON_ERROR(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED,
+                                                    wifi_event, NULL), TAG, "Wi-Fi events");
+    ESP_RETURN_ON_ERROR(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event, NULL),
+                        TAG, "IP events");
+    wifi_config_t config = {
+        .sta = {
+            .threshold.authmode = *device_config->wifi_password ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN,
+            .pmf_cfg = {.capable = true},
+        },
+    };
+    memcpy(config.sta.ssid, device_config->wifi_ssid, strlen(device_config->wifi_ssid));
+    memcpy(config.sta.password, device_config->wifi_password, strlen(device_config->wifi_password));
+    ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), TAG, "Wi-Fi station");
+    ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_STA, &config), TAG, "Wi-Fi config");
+    ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "Wi-Fi start");
+    if (*device_config->ss_devid) {
+        esp_sntp_config_t clock = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+        esp_err_t error = esp_netif_sntp_init(&clock);
+        if (error != ESP_OK) ESP_LOGW(TAG, "Could not start SNTP (%s)", esp_err_to_name(error));
+    }
+    wifi_state = WIFI_RETRY;
+    return ESP_OK;
+}
+
+static void wifi_service(void)
+{
+    static int64_t retry_at, join_until;
+    const int64_t now = esp_timer_get_time();
+    if (wifi_state == WIFI_JOINING && now >= join_until) {
+        esp_wifi_disconnect();
+        wifi_state = WIFI_RETRY;
+    }
+    if (wifi_state == WIFI_RETRY && now >= retry_at) {
+        retry_at = now + SECONDS(5);
+        join_until = now + SECONDS(25);
+        wifi_state = WIFI_JOINING;
+        if (esp_wifi_connect() != ESP_OK) wifi_state = WIFI_RETRY;
+    }
+}
+
+static unsigned take_frame(frame_t *frame, unsigned already_sent)
+{
+    unsigned revision = 0;
+    xSemaphoreTake(display_lock, portMAX_DELAY);
+    if (latest_frame->length && latest_revision != already_sent) {
+        frame->length = latest_frame->length;
+        memcpy(frame->png, latest_frame->png, frame->length);
+        revision = latest_revision;
+    }
+    xSemaphoreGive(display_lock);
+    return revision;
+}
+
+static void publish_frame(const artwork_job_t *job, const frame_t *frame, int state)
+{
+    xSemaphoreTake(display_lock, portMAX_DELAY);
+    if (job->generation == active_generation) {
+        latest_frame->length = frame->length;
+        memcpy(latest_frame->png, frame->png, frame->length);
+        ++latest_revision;
+        art_state = state;
+    }
+    xSemaphoreGive(display_lock);
+}
+
+static void panel_task(void *unused)
+{
+    (void)unused;
+    if (diagnostic) {
+        do {
+            scan_result = SCAN_RUNNING;
+            puts("BLE scan started (5 seconds)");
+            int found = panel_scan();
+            scan_result = found;
+            if (found < 0) puts("BLE FAIL. Scan did not complete.");
+            else printf("BLE %s. %d candidate(s).\n", found ? "PASS" : "NO DEVICES", found);
+        } while (ulTaskNotifyTake(pdTRUE, portMAX_DELAY));
+        vTaskDelete(NULL);
+    }
+
+    frame_t *send_frame = heap_caps_malloc(sizeof(*send_frame), MALLOC_CAP_SPIRAM);
+    if (!send_frame) {
+        panel_state = PANEL_ERROR;
+        vTaskDelete(NULL);
+        return;
+    }
+
+    unsigned delay = 1;
+    while (true) {
+        panel_state = PANEL_CONNECTING;
+        panel_disconnect();
+        if (panel_connect(device_config->panel_address)) {
+            panel_state = PANEL_READY;
+            delay = 1;
+            unsigned sent = 0;
+            while (panel_connected()) {
+                unsigned revision = take_frame(send_frame, sent);
+                if (revision) {
+                    if (!panel_send(send_frame->png, send_frame->length)) {
+                        ESP_LOGW(TAG, "Panel transfer interrupted or missing acknowledgment");
+                        break;
+                    }
+                    panel_state = PANEL_SENT;
+                    sent = revision;
+                }
+                vTaskDelay(pdMS_TO_TICKS(200));
+            }
+        }
+        panel_state = PANEL_RETRY;
+        panel_disconnect();
+        vTaskDelay(pdMS_TO_TICKS(delay * 1000));
+        if (delay < 16) delay *= 2;
+    }
+}
+
+static bool still_current(void *context)
+{
+    const artwork_job_t *job = context;
+    return job->generation == active_generation;
+}
+
+static void artwork_task(void *unused)
+{
+    (void)unused;
+    frame_t *frame = heap_caps_malloc(sizeof(*frame), MALLOC_CAP_SPIRAM);
+    if (!frame) {
+        vTaskDelete(NULL);
+        return;
+    }
+    artwork_job_t job = {0};
+    int64_t retry_at = 0;
+    for (;;) {
+        if (xQueueReceive(art_jobs, &job, pdMS_TO_TICKS(1000)) == pdTRUE) {
+            if (!still_current(&job)) continue;
+            if (sd_ok && artwork_read(frame, &job.game)) {
+                publish_frame(&job, frame, ART_CACHE);
+                retry_at = INT64_MAX;
+                continue;
+            }
+            if (artwork_title(frame, job.game.title)) publish_frame(&job, frame, ART_TITLE);
+            retry_at = 0;
+        }
+        int64_t now = esp_timer_get_time();
+        if (!job.generation || !still_current(&job) || now < retry_at || wifi_state != WIFI_ONLINE ||
+            !*device_config->ss_devid || time(NULL) < 1704067200) continue;
+
+        ss_image_t image;
+        ss_status_t result = screenscraper_lookup(&job.game, now, &image, still_current, &job);
+        if (result == SS_FOUND) {
+            if (!still_current(&job)) {
+                free(image.data);
+                continue;
+            }
+            if (artwork_render(frame, &image)) {
+                publish_frame(&job, frame, ART_LIVE);
+                if (sd_ok && !artwork_store(frame, &job.game, &image))
+                    ESP_LOGW(TAG, "Could not save the artwork and attribution to microSD");
+                retry_at = INT64_MAX;
+            } else {
+                ESP_LOGW(TAG, "Could not decode ScreenScraper artwork");
+                retry_at = now + SECONDS(600);
+            }
+            free(image.data);
+        } else {
+            retry_at = now + SECONDS(result == SS_MISS ? 600 : 30);
+        }
+    }
+}
+
+static bool same_game(const game_t *before, const game_t *after)
+{
+    if (before->state != GAME_PLAYING || strcmp(before->system, after->system) != 0) return false;
+    if (*before->filename || *after->filename) return strcasecmp(before->filename, after->filename) == 0;
+    return strcasecmp(before->title, after->title) == 0;
+}
+
+static void source_task(void *unused)
+{
+    (void)unused;
+    game_t previous = {0};
+    artwork_job_t job;
+    unsigned delay = 1;
+    for (;;) {
+        if (wifi_state != WIFI_ONLINE) {
+            source_state = SOURCE_WAITING;
+            mister_reset();
+            delay = 1;
+        } else if (!mister_poll(&job.game)) {
+            source_state = SOURCE_UNAVAILABLE;
+            if (delay < 16) delay *= 2;
+        } else {
+            delay = 1;
+            if (job.game.state == GAME_UNKNOWN) {
+                source_state = SOURCE_PENDING;
+            } else if (job.game.state == GAME_IDLE) {
+                if (previous.state == GAME_PLAYING) {
+                    xSemaphoreTake(display_lock, portMAX_DELAY);
+                    ++active_generation;
+                    xSemaphoreGive(display_lock);
+                }
+                previous = job.game;
+                source_state = SOURCE_MENU;
+            } else {
+                if (!same_game(&previous, &job.game)) {
+                    previous = job.game;
+                    xSemaphoreTake(display_lock, portMAX_DELAY);
+                    job.generation = ++active_generation;
+                    strlcpy(display_title, job.game.title, sizeof(display_title));
+                    art_state = ART_WAITING;
+                    xSemaphoreGive(display_lock);
+                    xQueueOverwrite(art_jobs, &job);
+                    ESP_LOGI(TAG, "MiSTer game detected (%s)", job.game.system);
+                }
+                source_state = SOURCE_GAME;
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(delay * 1000));
+    }
+}
+
+static const char *wifi_label(void)
+{
+    static const char *const labels[] = {
+        "WIFI: SETUP", "WIFI: CONNECTING", "WIFI: PASS", "WIFI: RETRYING", "WIFI: FAIL",
+    };
+    return labels[wifi_state];
+}
+
+static void screen_update(void)
+{
+    static char previous[7][32];
+    static uint16_t previous_colors[7];
+    char content[7][32] = {0};
+    const char *lines[7];
+    uint16_t colors[7];
+    for (size_t i = 0; i < 7; ++i) {
+        lines[i] = content[i];
+        colors[i] = LCD_NORMAL;
+    }
+    snprintf(content[0], sizeof(content[0]), "OPENMARQUEE %s", diagnostic ? "DIAG" : "");
+    colors[0] = LCD_MUTED;
+    if (diagnostic) {
+        snprintf(content[1], sizeof(content[1]), "LCD: DRAW PASS");
+        snprintf(content[2], sizeof(content[2]), "SD: %s", sd_ok ? "PASS" : "FAIL");
+        snprintf(content[3], sizeof(content[3]), "USB: %s", usb_ok ? "PASS" : usb_driver ? "SEND STATUS" : "FAIL");
+        snprintf(content[4], sizeof(content[4]), "%s", wifi_label());
+        int scan = scan_result;
+        if (scan >= 0)
+            snprintf(content[5], sizeof(content[5]), "BLE: %d %s", scan, scan ? "FOUND" : "DEVICES");
+        else
+            snprintf(content[5], sizeof(content[5]), "BLE: %s", scan == SCAN_FAILED ? "FAIL" : "SCANNING");
+        snprintf(content[6], sizeof(content[6]), "RED  GREEN  BLUE  WHITE");
+        colors[1] = LCD_GOOD;
+        colors[2] = sd_ok ? LCD_GOOD : LCD_ERROR;
+        colors[3] = usb_ok ? LCD_GOOD : usb_driver ? LCD_MUTED : LCD_ERROR;
+        colors[4] = wifi_state == WIFI_ONLINE ? LCD_GOOD :
+                    wifi_state == WIFI_ERROR || wifi_state == WIFI_RETRY ? LCD_ERROR : LCD_MUTED;
+        colors[5] = scan > 0 ? LCD_GOOD : scan == SCAN_RUNNING ? LCD_MUTED : LCD_ERROR;
+    } else {
+        static const char *const source_labels[] = {
+            "MISTER: WAITING FOR WIFI", "MISTER: UNREACHABLE", "MISTER: WAITING FOR GAME",
+            "MISTER: MENU", "MISTER: PLAYING",
+        };
+        static const char *const panel_labels[] = {
+            "PANEL: SETUP", "PANEL: CONNECTING", "PANEL: 128X32", "PANEL: ACKNOWLEDGED",
+            "PANEL: RETRYING", "PANEL: FAIL",
+        };
+        static const char *const art_labels[] = {"", "ART: TITLE", "ART: SD CACHE", "ART: SCREENSCRAPER"};
+        int source = source_state;
+        xSemaphoreTake(display_lock, portMAX_DELAY);
+        const char *title = display_title;
+        if (source == SOURCE_MENU) title = "MENU";
+        else if (!*title) title = "WAITING FOR GAME";
+        font_line(content[1], 26, &title);
+        font_line(content[2], 26, &title);
+        xSemaphoreGive(display_lock);
+        snprintf(content[3], sizeof(content[3]), "%s", wifi_label());
+        snprintf(content[4], sizeof(content[4]), "%s", source_labels[source]);
+        snprintf(content[5], sizeof(content[5]), "%s", panel_labels[panel_state]);
+        snprintf(content[6], sizeof(content[6]), "%s", art_labels[art_state]);
+    }
+    if (memcmp(previous, content, sizeof(content)) == 0 &&
+        memcmp(previous_colors, colors, sizeof(colors)) == 0) return;
+    lcd_ok = lcd_draw(lines, colors, diagnostic) == ESP_OK;
+    if (lcd_ok) {
+        memcpy(previous, content, sizeof(content));
+        memcpy(previous_colors, colors, sizeof(colors));
+    }
+}
+
+static void sd_test(void)
+{
+    esp_err_t result = sd_mount();
+    if (result == ESP_OK) result = sd_check();
+    sd_ok = result == ESP_OK;
+    printf("SD %s (%s)\n", sd_ok ? "PASS. Write, readback, removal" : "FAIL", esp_err_to_name(result));
+}
+
+static void serial_status(void)
+{
+    esp_chip_info_t chip;
+    esp_chip_info(&chip);
+    uint32_t flash_size = 0;
+    esp_flash_get_physical_size(NULL, &flash_size);
+    printf("Pocket-Dongle-S3. Chip revision %u. Flash %lu MiB. PSRAM %u MiB. Mode %s.\n",
+           chip.revision, (unsigned long)(flash_size / (1024 * 1024)),
+           (unsigned)(esp_psram_get_size() / (1024 * 1024)),
+           diagnostic ? "diagnostics" : "standalone");
+    board_report();
+    printf("LCD %s. SD %s. USB PASS. %s. BLE scan count %d.\n",
+           lcd_ok ? "draw PASS" : "FAIL", sd_ok ? "PASS" : "FAIL", wifi_label(), scan_result);
+    if ((wifi_state == WIFI_RETRY || wifi_state == WIFI_JOINING) && wifi_reason)
+        printf("Last Wi-Fi disconnect reason %d.\n", wifi_reason);
+}
+
+static void command(char *line)
+{
+    usb_ok = true;
+    if (strcmp(line, "status") == 0) {
+        serial_status();
+    } else if (strcmp(line, "scan") == 0 && diagnostic && panel_worker) {
+        xTaskNotifyGive(panel_worker);
+    } else if (strcmp(line, "sd") == 0 && diagnostic) {
+        sd_test();
+    } else if (strncmp(line, "config ", 7) == 0) {
+        cJSON *patch = cJSON_ParseWithOpts(line + 7, NULL, true);
+        bool saved = config_apply(patch);
+        cJSON_Delete(patch);
+        puts(saved ? "Configuration saved. Send reboot to apply." : "Configuration rejected.");
+    } else if (strcmp(line, "clear") == 0) {
+        puts(config_clear() == ESP_OK ? "Settings cleared. Send reboot to apply." :
+                                        "Could not clear settings.");
+    } else if (strcmp(line, "reboot") == 0) {
+        puts("Rebooting.");
+        fflush(stdout);
+        vTaskDelay(pdMS_TO_TICKS(100));
+        esp_restart();
+    } else {
+        puts("Commands: status | scan | sd | config {JSON} | clear | reboot");
+    }
+    memset(usb_line, 0, sizeof(usb_line));
+}
+
+static void serial_poll(void)
+{
+    static size_t used;
+    static bool discard;
+    uint8_t data[128];
+    int count = usb_serial_jtag_read_bytes(data, sizeof(data), pdMS_TO_TICKS(100));
+    for (int i = 0; i < count; ++i) {
+        uint8_t c = data[i];
+        if (c == '\r' || c == '\n') {
+            if (discard) puts("Command too long or contains a control character.");
+            else if (used) {
+                usb_line[used] = 0;
+                command(usb_line);
+            }
+            used = 0;
+            discard = false;
+        } else if (discard) {
+            continue;
+        } else if (c == 8 || c == 127) {
+            if (used) --used;
+        } else if ((c < 32 && c != '\t') || used >= sizeof(usb_line) - 1) {
+            discard = true;
+        } else {
+            usb_line[used++] = c;
+        }
+    }
+}
+
+void app_main(void)
+{
+    usb_serial_jtag_driver_config_t usb_config = {.rx_buffer_size = 8192, .tx_buffer_size = 2048};
+    usb_driver = usb_serial_jtag_driver_install(&usb_config) == ESP_OK;
+    if (usb_driver) usb_serial_jtag_vfs_use_driver();
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
+    esp_err_t error = nvs_flash_init();
+    if (error == ESP_OK) error = config_load();
+    if (error != ESP_OK) ESP_LOGE(TAG, "Could not load settings (%s)", esp_err_to_name(error));
+    diagnostic = device_config->source == SOURCE_NONE;
+
+    board_report();
+    lcd_ok = lcd_init() == ESP_OK;
+    bool lcd_initialized = lcd_ok;
+    if (lcd_initialized && diagnostic) {
+        const char *lines[] = {"OPENMARQUEE DIAG", "LCD: STARTED", "CHECKING SD AND BLE",
+                               "USB: SEND STATUS", "", "", ""};
+        const uint16_t colors[] = {LCD_MUTED, LCD_GOOD, LCD_MUTED, LCD_MUTED,
+                                   LCD_NORMAL, LCD_NORMAL, LCD_NORMAL};
+        lcd_draw(lines, colors, true);
+    }
+    sd_test();
+    if (error == ESP_OK) {
+        if (wifi_init() != ESP_OK) wifi_state = WIFI_ERROR;
+    } else {
+        wifi_state = WIFI_ERROR;
+    }
+
+    bool tasks_ready = diagnostic;
+    if (!diagnostic) {
+        latest_frame = heap_caps_calloc(1, sizeof(*latest_frame), MALLOC_CAP_SPIRAM);
+        display_lock = xSemaphoreCreateMutex();
+        art_jobs = xQueueCreate(1, sizeof(artwork_job_t));
+        if (latest_frame && display_lock && art_jobs &&
+            xTaskCreate(artwork_task, "artwork", 14000, NULL, 4, NULL) == pdPASS &&
+            xTaskCreate(source_task, "mister", 12000, NULL, 5, NULL) == pdPASS) {
+            tasks_ready = true;
+        } else {
+            source_state = SOURCE_UNAVAILABLE;
+            panel_state = PANEL_ERROR;
+            ESP_LOGE(TAG, "Could not start standalone workers");
+        }
+    }
+    if (tasks_ready && (diagnostic || device_config->panel_set)) {
+        if (panel_init() != ESP_OK ||
+            xTaskCreate(panel_task, "ipixel", 5000, NULL, 4, &panel_worker) != pdPASS) {
+            scan_result = SCAN_FAILED;
+            panel_state = PANEL_ERROR;
+            ESP_LOGE(TAG, "Could not start BLE worker");
+        }
+    }
+
+    puts("OpenMarquee ready. Send status or help over USB.");
+    for (;;) {
+        wifi_service();
+        if (lcd_initialized && (diagnostic || display_lock)) screen_update();
+        if (usb_driver) serial_poll();
+        else vTaskDelay(pdMS_TO_TICKS(100));
+    }
+}

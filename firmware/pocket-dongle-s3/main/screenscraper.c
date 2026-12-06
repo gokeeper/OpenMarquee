@@ -1,0 +1,137 @@
+#include "screenscraper.h"
+#include "screenscraper_parse.h"
+#include "config.h"
+#include "http.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define API_ROOT "https://api.screenscraper.fr/api2/"
+#define SECOND_US INT64_C(1000000)
+
+enum { REQUEST_BUDGET = 30, MAX_METADATA = 768 * 1024, MAX_MEDIA = 1024 * 1024 };
+static int64_t requests[REQUEST_BUDGET];
+static unsigned request_count, request_head;
+static int64_t blocked_until;
+static int per_minute = REQUEST_BUDGET;
+static int daily_remaining = -1, misses_remaining = -1;
+
+static bool reserve(int64_t now, bool metadata)
+{
+    if (now < blocked_until) return false;
+    while (request_count && requests[request_head] <= now - 60 * SECOND_US) {
+        request_head = (request_head + 1) % REQUEST_BUDGET;
+        --request_count;
+    }
+    if ((int)request_count >= per_minute) return false;
+    if (daily_remaining == 0 || (metadata && misses_remaining == 0)) {
+        blocked_until = now + 86400 * SECOND_US;
+        daily_remaining = misses_remaining = -1;
+        return false;
+    }
+    requests[(request_head + request_count++) % REQUEST_BUDGET] = now;
+    if (daily_remaining > 0) --daily_remaining;
+    return true;
+}
+
+static char *encode(char *out, const char *input)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    for (const unsigned char *p = (const unsigned char *)input; *p; ++p) {
+        unsigned char c = *p;
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.' || c == '~') {
+            *out++ = c;
+        } else {
+            *out++ = '%';
+            *out++ = hex[c >> 4];
+            *out++ = hex[c & 15];
+        }
+    }
+    *out = 0;
+    return out;
+}
+
+static http_result_t request(const char *endpoint, int system, const char *key, const char *value,
+                             int media_game, int64_t now)
+{
+    bool metadata = media_game == 0;
+    if (!reserve(now, metadata)) return (http_result_t){0};
+    const char *const names[] = {"devid", "devpassword", "ssid", "sspassword", key};
+    const char *const values[] = {device_config->ss_devid, device_config->ss_devpassword,
+                                  device_config->ss_user, device_config->ss_password, value};
+    size_t capacity = 180;
+    for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i)
+        capacity += strlen(names[i]) + 2 + 3 * strlen(values[i]);
+    char *url = malloc(capacity);
+    if (!url) return (http_result_t){0};
+    char *end = url + sprintf(url, API_ROOT "%s?softname=OpenMarquee&systemeid=%d", endpoint, system);
+    if (metadata) end += sprintf(end, "&output=json");
+    else end += sprintf(end, "&jeuid=%d", media_game);
+    for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i) {
+        if (!*values[i]) continue;
+        end += sprintf(end, "&%s=", names[i]);
+        end = encode(end, values[i]);
+    }
+
+    http_result_t response = http_get(url, metadata ? MAX_METADATA : MAX_MEDIA, true, 5000);
+    free(url);
+
+    switch (response.status) {
+    case 200:
+        if (!response.data) blocked_until = now + 60 * SECOND_US;
+        break;
+    case 404:
+        if (metadata && misses_remaining > 0) --misses_remaining;
+        break;
+    case 403:
+    case 426:
+        blocked_until = INT64_MAX;
+        break;
+    case 429:
+        blocked_until = now + (response.retry_after ? response.retry_after : 60) * SECOND_US;
+        break;
+    case 430:
+    case 431:
+        blocked_until = now + 86400 * SECOND_US;
+        daily_remaining = misses_remaining = -1;
+        break;
+    default:
+        blocked_until = now + 60 * SECOND_US;
+        break;
+    }
+    return response;
+}
+
+ss_status_t screenscraper_lookup(const game_t *game, int64_t now, ss_image_t *image,
+                                bool (*current)(void *), void *context)
+{
+    *image = (ss_image_t){0};
+    int system = ss_system_id(game->system);
+    if (!system || !*device_config->ss_devid || !*device_config->ss_devpassword) return SS_UNAVAILABLE;
+
+    http_result_t response = request("jeuRecherche.php", system, "recherche", game->title, 0, now);
+    if (!response.data) return response.status == 404 ? SS_MISS : SS_UNAVAILABLE;
+    ss_match_t match = ss_metadata((const char *)response.data, response.length, game->title, system);
+    free(response.data);
+    if (match.per_minute > 0 && match.per_minute < REQUEST_BUDGET) per_minute = match.per_minute;
+    if (match.daily_remaining >= 0) daily_remaining = match.daily_remaining;
+    if (match.misses_remaining >= 0) misses_remaining = match.misses_remaining;
+    if (match.game_id <= 0) return match.game_id == 0 ? SS_MISS : SS_UNAVAILABLE;
+    for (size_t i = 0; i < SS_MEDIA_COUNT; ++i) {
+        if (!(match.media & (1u << i))) continue;
+        if (!current(context)) return SS_UNAVAILABLE;
+        const char *media = ss_media_names[i];
+        response = request("mediaJeu.php", system, "media", media, match.game_id, now);
+        if (response.status == 404) continue;
+        if (!response.data) return SS_UNAVAILABLE;
+        if (response.length == 7 && memcmp(response.data, "NOMEDIA", 7) == 0) {
+            free(response.data);
+            continue;
+        }
+        *image = (ss_image_t){response.data, response.length, match.game_id, media};
+        return SS_FOUND;
+    }
+    return SS_MISS;
+}

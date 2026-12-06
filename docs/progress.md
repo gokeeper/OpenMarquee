@@ -38,3 +38,9 @@ Example times from sending a launch command to seeing the local PNG update, with
 | Return to main menu | 1.31 s | 1.14 s |
 
 M2 passed its live validation for the arcade and NES paths above. SNES and other launch flows still need device testing. M3 is the ScreenScraper adapter and persistent artwork cache.
+
+## Pocket-Dongle-S3 firmware
+
+ESP-IDF v5.4.4 builds a diagnostics and standalone image for the N16R8. With empty settings it shows board checks on the LCD and lists BLE candidates over USB. After serial provisioning it can poll MiSTer Monitor or direct SSH, look up and cache ScreenScraper artwork, and send acknowledged 128×32 PNGs to an iPixel Color panel. [Firmware setup and bench checklist](../firmware/pocket-dongle-s3/README.md)
+
+Host verification exercised both MiSTer wire formats against the Linux adapters, simulated ScreenScraper metadata and media responses, reopened the rendered cache from a fresh process, and checked iPixel framing and acknowledgment codes. On-device board bring-up, live ScreenScraper access, and physical panel reconnect and SD persistence checks are pending.

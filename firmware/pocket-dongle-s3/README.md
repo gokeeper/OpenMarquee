@@ -1,0 +1,95 @@
+# Pocket-Dongle-S3 N16R8
+
+This ESP-IDF firmware starts in diagnostics mode with empty settings. It checks the onboard 0.96-inch ST7735 LCD, microSD, USB Serial/JTAG, 2.4 GHz Wi-Fi and BLE scanning. Setting a MiSTer source enables standalone mode.
+
+## Build and flash
+
+Use ESP-IDF **v5.4.4**, including its ESP32-S3 tools. Run these commands from this directory in an ESP-IDF shell. Component Manager fetches the versions recorded in `dependencies.lock`. [ESP-IDF setup](https://docs.espressif.com/projects/esp-idf/en/v5.4.4/esp32s3/get-started/linux-macos-setup.html)
+
+```sh
+idf.py build
+idf.py -p /dev/ttyACM0 -b 115200 flash monitor
+```
+
+For an initial installation with a merged binary, flash it at offset `0x0`. This overwrites the settings partition. Use the `idf.py ... flash` command above for subsequent builds that should retain settings.
+
+```sh
+idf.py merge-bin -o build/pocket-dongle-s3-full.bin
+python -m esptool --chip esp32s3 --port /dev/ttyACM0 --baud 115200 write_flash 0x0 build/pocket-dongle-s3-full.bin
+```
+
+Use `pocket-dongle-s3-gnpe-full.bin` in the flash command if you have the alternate GNPE LCD build. Both builds use the same initial SD map.
+
+Replace `/dev/ttyACM0` with the dongle’s USB serial port. If it fails to enumerate, hold BOOT while plugging in or resetting the dongle. Open the monitor at 115200 and send each command followed by Enter.
+
+## Board bring-up checklist
+
+1. Insert a FAT32 microSD card and initially leave the marquee panel unplugged.
+2. Send `status`. The console reports the chip revision, flash and PSRAM sizes, and configured pins. Check the dongle label or PCB revision separately. Confirm the LCD shows legible text and red, green, blue and white bars across the bottom. `LCD: DRAW PASS` reports the SPI write result. `USB: PASS` confirms the dongle has received a command.
+3. Confirm `SD: PASS`. The firmware creates a temporary file, syncs it, checks every byte on readback, and removes it. Send `sd` in diagnostics mode to rerun the test.
+4. Send `config {"wifi_ssid":"Your 2.4 GHz SSID","wifi_password":"Your password"}` followed by `reboot`. Use an empty password for an open network. Confirm `WIFI: PASS` and an assigned IP address on serial.
+5. Send `scan` with a known advertising BLE device nearby. The LCD reports the candidate count and USB lists addresses, RSSI and advertised names when available.
+
+| Interface | Default pin map | Alternate GNPE LCD map |
+| --- | --- | --- |
+| LCD SCLK / MOSI / CS / DC / RST | 10 / 11 / 12 / 13 / 14 | 1 / 3 / 4 / 2 / 5 |
+| LCD backlight | 38, active high | 38, active high |
+| SD CLK / MOSI / MISO / CS | 17 / 18 / 16 / 47 | Verify against the PCB |
+| USB D− / D+ | 19 / 20, native USB Serial/JTAG | 19 / 20 |
+
+The default LCD profile uses a 160×80 landscape window at column 1 and row 26, with BGR and inversion for the IPS panel. Some boards wire the backlight directly to power. Use **Pocket-Dongle-S3 hardware** in `idf.py menuconfig` to select the alternate LCD map or adjust the backlight, window, color order, and SD pins. For a hardwired backlight, set its GPIO to `-1`. Both pin maps need confirmation on the actual board. [GPIO 10–14 board project](https://github.com/ouor/pocket-dongle-s3-0.96) · [GNPE LCD project](https://github.com/bcarroll/usbDisplay) · [GPIO 38 board configuration](https://github.com/ffrafat/t-dongle-lcd-esp32-s3)
+
+## Standalone setup
+
+The console accepts one `config {JSON}` update per line. Each update merges with stored settings in flash NVS and applies on `reboot`. The firmware does not echo secrets or include them in `status`. The factory build uses unencrypted NVS. Use `clear` and then `reboot` to remove provisioned settings. Use `config {"source":"none"}` followed by `reboot` to return to diagnostics while keeping Wi-Fi setup.
+
+Choose a source and enter the panel’s stable BLE address from the scan.
+
+### MiSTer Monitor
+
+```text
+config {"source":"monitor","monitor_url":"http://192.0.2.10:8081","panel_address":"00:11:22:33:44:55"}
+reboot
+```
+
+The dongle polls full `/status/snapshot` responses, including after Monitor restarts. Set up the MiSTer server and its game launch logging as described in the [MiSTer Monitor integration](../../docs/integrations/mister-monitor.md).
+
+### Direct MiSTer SSH
+
+Set `log_file_entry=1` in the active MiSTer INI and reload MiSTer. Use a host key you have already verified, such as the ECDSA or RSA public key obtained directly on your MiSTer. Convert that OpenSSH-format public key to the required 64-digit SHA-256 hex fingerprint.
+
+```sh
+awk 'NR == 1 {print $2}' verified-host-key.pub | base64 -d | sha256sum
+```
+
+Provision the MiSTer host, account, trusted fingerprint and its key type. Set `ssh_host_key_type` to `ecdsa` or `rsa` to select the key type. RSA selection uses RSA-SHA2. The default port is 22.
+
+```text
+config {"source":"ssh","ssh_host":"192.0.2.10","ssh_user":"root","ssh_host_key_type":"ecdsa","ssh_sha256":"REPLACE_WITH_64_HEX_DIGITS","ssh_password":"Your MiSTer password","panel_address":"00:11:22:33:44:55"}
+reboot
+```
+
+For key authentication, provision an unencrypted RSA PEM private key in `ssh_key`, with newlines JSON-escaped as `\n`, and clear `ssh_password` with an empty string in the same command. Generate a dedicated key with `ssh-keygen -t rsa -b 3072 -m PEM -f openmarquee-mister` and add its public key to the MiSTer account. For authentication with this firmware leave the key’s passphrase empty. The bundled SSH backend supports RSA and ECDSA host keys. The dongle verifies the pinned key before authentication, runs the same fixed read-only command as Linux, and only accepts two matching snapshots. Direct SSH recognizes arcade MRA and NES/SNES selections. Both sources hold the previous panel frame during browsing, the menu and source outages. [Linux detection contract](../../docs/integrations/mister-ssh.md) · [ESP-IDF libssh2 port](https://components.espressif.com/components/skuodi/libssh2_esp)
+
+### ScreenScraper
+
+Once credentials are approved, provision them over the USB serial connection.
+
+```text
+config {"ss_devid":"Approved developer ID","ss_devpassword":"Approved developer password"}
+reboot
+```
+
+Optionally include `ss_user` and `ss_password` together. Live artwork needs a working network connection and clock sync for HTTPS. The device searches the exact title within the mapped arcade, NES or SNES system, then tries the advertised wheel and marquee media. It fits PNG or baseline JPEG art to 128×32 on black and saves the resulting PNG with a JSON attribution and checksum under `/openmarquee` on microSD. The cache is checked first on later launches and after a reboot. While artwork is unavailable the panel displays the title using the firmware’s compact ASCII font. [ScreenScraper Web API](https://www.screenscraper.fr/webapi2.php)
+
+## Standalone bench checks
+
+- Start a game through each MiSTer source, browse or cancel another selection, and return to the menu. Confirm the LCD reports MiSTer state and the panel holds its last frame through transient snapshots.
+- With an iPixel Color 128×32 panel connected, confirm the LCD reaches `PANEL: ACKNOWLEDGED`. Check image orientation and colors with a known image. Power-cycle the panel while the game is active and confirm that the current frame returns without relaunching the game.
+- Fetch approved artwork once and confirm a PNG and its attribution JSON exist on microSD. Remove the ScreenScraper credentials or disconnect outbound internet while keeping MiSTer reachable, reboot the dongle and confirm the same game shows `ART: SD CACHE`. A game without cached artwork should show `ART: TITLE`.
+
+The host checks compile the firmware’s snapshot parsing, artwork and iPixel packet code. They replay Monitor-format snapshots and SSH wire snapshots generated by running the shared command against a temporary fixture, simulate ScreenScraper and exercise PNG cache reuse across process restarts. Pass `--monitor-recording` or `--ssh-recording` to replay captured payloads. The host checks require Pillow, a C compiler, pkg-config, and libpng, zlib and OpenSSL development libraries. Run `idf.py build` first so the ESP-IDF components are available.
+
+```sh
+python tests/verify.py --idf-path "$IDF_PATH"
+```

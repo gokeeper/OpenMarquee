@@ -1,0 +1,179 @@
+#include "artwork.h"
+#include "config.h"
+#include "http.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "jpeg_decoder.h"
+
+static const device_config_t config = {.ss_devid = "fake+dev", .ss_devpassword = "fake&pass"};
+const device_config_t *const device_config = &config;
+static const game_t example = {
+    .state = GAME_PLAYING, .system = "arcade", .title = "Galaga & Friends",
+    .filename = "Galaga & Friends (World).mra",
+};
+static unsigned requests;
+static size_t image_len;
+static uint8_t *image_bytes;
+
+// The host suite drives the PNG path with libpng. The target uses Espressif's JPEG component.
+esp_err_t esp_jpeg_decode(esp_jpeg_image_cfg_t *cfg, esp_jpeg_image_output_t *image)
+{
+    (void)cfg;
+    (void)image;
+    return -1;
+}
+
+static uint8_t *read_file(const char *path, size_t *length)
+{
+    FILE *file = fopen(path, "rb");
+    assert(file);
+    assert(fseek(file, 0, SEEK_END) == 0);
+    long size = ftell(file);
+    assert(size >= 0);
+    rewind(file);
+    uint8_t *data = calloc(size + 1, 1);
+    assert(data && fread(data, 1, size, file) == (size_t)size);
+    assert(fclose(file) == 0);
+    *length = size;
+    return data;
+}
+
+static void save_file(const char *path, const frame_t *frame)
+{
+    FILE *file = fopen(path, "wb");
+    assert(file);
+    assert(fwrite(frame->png, 1, frame->length, file) == frame->length);
+    assert(fclose(file) == 0);
+}
+
+http_result_t http_get(const char *url, size_t limit, bool tls, int timeout_ms)
+{
+    (void)limit;
+    assert(tls && timeout_ms == 5000);
+    assert(strncmp(url, "https://api.screenscraper.fr/api2/", sizeof("https://api.screenscraper.fr/api2/") - 1) == 0);
+    assert(strstr(url, "devid=fake%2Bdev") && strstr(url, "devpassword=fake%26pass"));
+    assert(strstr(url, "systemeid=75") && !strstr(url, "ignored.invalid"));
+    switch (++requests) {
+    case 1: {
+        assert(strstr(url, "jeuRecherche.php") && strstr(url, "recherche=Galaga%20%26%20Friends"));
+        const char mock[] =
+            "{\"response\":{\"ssuser\":{\"maxrequestsperdmin\":\"10\"},\"jeux\":["
+            "{\"id\":1,\"systeme\":{\"id\":3},\"noms\":{\"us\":\"Galaga & Friends\"}},"
+            "{\"id\":2,\"systeme\":{\"id\":75},\"noms\":{\"us\":\"Galaga  & Friends  \"},"
+            "\"medias\":[{\"type\":\"marquee\"},"
+            "{\"type\":\"wheel\",\"region\":\"jp\",\"url\":\"https://ignored.invalid/pic\"},"
+            "{\"type\":\"wheel\",\"region\":\"us\"}]}]}}";
+        return (http_result_t){(uint8_t *)strdup(mock), sizeof(mock) - 1, 200, 0};
+    }
+    case 2:
+        assert(strstr(url, "mediaJeu.php") && strstr(url, "jeuid=2") && strstr(url, "media=wheel%28jp%29"));
+        return (http_result_t){.status = 404};
+    case 3:
+        assert(strstr(url, "media=wheel%28us%29"));
+        return (http_result_t){image_bytes, image_len, 200, 0};
+    case 4:
+        return (http_result_t){.status = 429, .retry_after = 45};
+    case 5: {
+        const char mock[] = "{\"response\":{\"jeux\":[]}}";
+        return (http_result_t){(uint8_t *)strdup(mock), sizeof(mock) - 1, 200, 0};
+    }
+    default:
+        assert(!"Unexpected ScreenScraper request");
+        return (http_result_t){0};
+    }
+}
+
+static bool active(void *unused)
+{
+    (void)unused;
+    return true;
+}
+
+static void simulate_artwork(void)
+{
+    image_bytes = read_file("input.png", &image_len);
+    ss_image_t image;
+    frame_t frame;
+    assert(screenscraper_lookup(&example, 0, &image, active, NULL) == SS_FOUND);
+    assert(image.game_id == 2 && strcmp(image.media, "wheel(us)") == 0);
+    assert(artwork_render(&frame, &image));
+    assert(artwork_store(&frame, &example, &image));
+    save_file("rendered.png", &frame);
+    free(image.data);
+    assert(artwork_title(&frame, example.title));
+    save_file("title.png", &frame);
+
+    const int64_t second = 1000000;
+    assert(screenscraper_lookup(&example, second, &image, active, NULL) == SS_UNAVAILABLE);
+    assert(screenscraper_lookup(&example, 45 * second, &image, active, NULL) == SS_UNAVAILABLE);
+    assert(requests == 4);
+    assert(screenscraper_lookup(&example, 46 * second, &image, active, NULL) == SS_MISS);
+}
+
+static void check_ssh(const char *prior, const char *current, game_t *game)
+{
+    size_t first_size, second_size;
+    uint8_t *first = read_file(prior, &first_size), *second = read_file(current, &second_size);
+    mister_snapshot_t before, now;
+    assert(ssh_parse((char *)first, first_size, &before));
+    assert(ssh_parse((char *)second, second_size, &now));
+    assert(!ssh_parse((char *)second, second_size - 1, &now));
+    assert(ssh_parse((char *)second, second_size, &now));
+    ssh_stable(&before, &now, game);
+    free(first);
+    free(second);
+}
+
+static void check_protocol(void)
+{
+    const uint8_t first[] = {0x0f, 0x30, 2, 0, 0, 0x64, 0x30, 0, 0, 0x78, 0x56, 0x34, 0x12, 0, 0};
+    const uint8_t final[] = {0x73, 0, 2, 0, 2, 0x64, 0x30, 0, 0, 0x78, 0x56, 0x34, 0x12, 0, 0};
+    uint8_t header[IPIXEL_HEADER_SIZE];
+    ipixel_header(header, 12388, 0x12345678, 12288, false);
+    assert(memcmp(header, first, sizeof(first)) == 0);
+    ipixel_header(header, 12388, 0x12345678, 100, true);
+    assert(memcmp(header, final, sizeof(final)) == 0);
+    assert(ipixel_ack((const uint8_t[]){5, 0, 0, 0, 1}, 5) == IPIXEL_WINDOW_ACK);
+    assert(ipixel_ack((const uint8_t[]){5, 0, 0, 0, 3}, 5) == (IPIXEL_WINDOW_ACK | IPIXEL_FINAL_ACK));
+    assert(ipixel_ack((const uint8_t[]){5, 0, 0, 0, 2}, 5) == 0);
+    assert(ipixel_dimensions_ok((const uint8_t[]){8, 0, 0, 0, 134}, 5));
+    assert(ipixel_dimensions_ok((const uint8_t[]){8, 0, 0, 0, 140}, 5));
+    assert(!ipixel_dimensions_ok((const uint8_t[]){8, 0, 0, 0, 129}, 5));
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc >= 2);
+    game_t game = {0};
+    if (strcmp(argv[1], "monitor") == 0) {
+        size_t size;
+        uint8_t *payload = read_file(argv[2], &size);
+        bool parsed = monitor_parse((char *)payload, size, &game);
+        free(payload);
+        if (!parsed) return 2;
+    } else if (strcmp(argv[1], "ssh") == 0) {
+        check_ssh(argv[2], argv[3], &game);
+    } else if (strcmp(argv[1], "artwork") == 0) {
+        simulate_artwork();
+        return 0;
+    } else if (strcmp(argv[1], "cache") == 0) {
+        frame_t frame;
+        assert(requests == 0);
+        assert(artwork_read(&frame, &example));
+        save_file("cached.png", &frame);
+        return 0;
+    } else if (strcmp(argv[1], "corrupt-cache") == 0) {
+        frame_t frame;
+        assert(!artwork_read(&frame, &example));
+        return 0;
+    } else {
+        assert(strcmp(argv[1], "protocol") == 0);
+        check_protocol();
+        return 0;
+    }
+    printf("%d\n%s\n%s\n%s\n", game.state, game.system, game.title, game.filename);
+    return 0;
+}

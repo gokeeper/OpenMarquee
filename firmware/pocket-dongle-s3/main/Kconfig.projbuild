@@ -1,0 +1,53 @@
+menu "Pocket-Dongle-S3 hardware"
+
+choice OM_LCD_PINS
+    prompt "LCD pin set"
+    default OM_LCD_PINS_10_14
+    config OM_LCD_PINS_10_14
+        bool "GPIO 10-14 (SCLK/MOSI/CS/DC/RST)"
+    config OM_LCD_PINS_GNPE
+        bool "GNPE GPIO 1/3/4/2/5 (SCLK/MOSI/CS/DC/RST)"
+endchoice
+
+config OM_LCD_BL
+    int "LCD backlight GPIO (-1 for hardwired)"
+    range -1 48
+    default 38
+
+config OM_LCD_X_OFFSET
+    int "Landscape LCD column offset"
+    range 0 2
+    default 1
+
+config OM_LCD_Y_OFFSET
+    int "Landscape LCD row offset"
+    range 0 52
+    default 26
+
+config OM_LCD_MADCTL
+    hex "LCD MADCTL (rotation and color order)"
+    range 0x00 0xff
+    default 0xa8
+
+config OM_LCD_INVERT
+    bool "Invert LCD colors for IPS panel"
+    default y
+
+config OM_SD_CLK
+    int "SD clock GPIO"
+    range 0 48
+    default 17
+config OM_SD_MOSI
+    int "SD MOSI GPIO"
+    range 0 48
+    default 18
+config OM_SD_MISO
+    int "SD MISO GPIO"
+    range 0 48
+    default 16
+config OM_SD_CS
+    int "SD chip select GPIO"
+    range 0 48
+    default 47
+
+endmenu
