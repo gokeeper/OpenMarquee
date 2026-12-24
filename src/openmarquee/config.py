@@ -58,6 +58,14 @@ class IPixelSettings:
     brightness: int | None
 
 
+def panel_address(value: object) -> str:
+    if not isinstance(value, str) or not re.fullmatch(
+        r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", value
+    ):
+        raise ConfigError("display.address must be a Bluetooth MAC address")
+    return value.upper()
+
+
 @dataclass(frozen=True, slots=True)
 class Config:
     path: Path | None
@@ -274,17 +282,13 @@ def load_config(path: Path | None = None) -> Config:
             output = _path(display.get("output", "./preview.png"), "display.output", base)
         case "ipixel":
             _mapping(display, "display", display_fields | {"address", "brightness"})
-            address = display.get("address")
-            if not isinstance(address, str) or not re.fullmatch(
-                r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", address
-            ):
-                raise ConfigError("display.address must be a Bluetooth MAC address")
+            address = panel_address(display.get("address"))
             brightness = display.get("brightness")
             if brightness is not None and (
                 type(brightness) is not int or not 0 <= brightness <= 100
             ):
                 raise ConfigError("display.brightness must be an integer from 0 to 100")
-            ipixel = IPixelSettings(address.upper(), brightness)
+            ipixel = IPixelSettings(address, brightness)
         case _:
             raise ConfigError("display.type must be virtual or ipixel")
     artwork = _mapping(

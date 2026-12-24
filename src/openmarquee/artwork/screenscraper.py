@@ -26,7 +26,7 @@ ARCADE_SYSTEMS = frozenset(
 MAX_JSON_BYTES = 12 * 1024 * 1024
 METADATA_TIMEOUT = 18.0
 MEDIA_TIMEOUT = 6.0
-MEDIA_SIZE = {"maxwidth": 512, "maxheight": 256, "outputformat": "png"}
+MEDIA_SIZE: dict[str, int | str] = {"maxwidth": 512, "maxheight": 256, "outputformat": "png"}
 LOOKUP_TIMEOUT = 25.0
 _ROM_TAG = re.compile(
     r"(?:usa|japan|europe|world|asia|korea|australia|canada|brazil|china|taiwan|hong kong|"

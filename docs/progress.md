@@ -43,16 +43,16 @@ M2 passed its live validation for the arcade and NES paths above. SNES and other
 
 The optional ScreenScraper provider uses explicit game IDs or unique exact title matches for arcade, NES, and SNES. The persistent cache stores artwork and provenance, short-lived misses, and rendered frames. Local artwork remains the first choice. A cache hit can serve the marquee across process restarts even with remote lookup disabled. [ScreenScraper configuration](integrations/screenscraper.md)
 
-All 82 tests passed with the pinned dependencies. Verification uses synthetic artwork and mocked API responses. A fresh CLI process with network access blocked can render a cached game, honor local overrides and display dimensions, and fall back to text for an uncached game. Live ScreenScraper verification is pending approved developer credentials.
+All 82 tests passed with the pinned dependencies. Verification uses synthetic artwork and mocked API responses. A fresh CLI process with network access blocked can render a cached game, honor local overrides and display dimensions, and fall back to text for an uncached game. Live Linux tests resolved Little Samson and Galaga by title and Super Mario Bros. by configured ID. Offline replay produced identical frames.
 
 ## M4 iPixel Color display
 
 The confirmed target is a 128×32 flexible iPixel Color panel. The Linux backend accepts a configured Bluetooth address, verifies the reported dimensions before uploading, and waits for the panel's transfer acknowledgments. The optional `discover` command scans for candidates and `doctor --check-display` queries the configured panel. The daemon keeps the BLE session open and replays the latest frame after connection loss. [iPixel Color setup](integrations/ipixel-color.md)
 
-All 93 tests passed with the BLE extra available. The CLI tests exercise the pinned upstream driver against simulated BLE responses. They cover the connection probe, PNG transfer, failure when acknowledgments are missing, and rejection of a panel that reports the wrong dimensions. Coordinator tests cover reconnecting while the source stays quiet, including idle hold. Physical orientation, power-cycle behavior, and end-to-end update latency remain pending the panel's arrival.
+All 100 tests passed with the BLE extra available. The CLI tests exercise the pinned upstream driver against simulated BLE responses. They cover the connection probe, PNG transfer, failure when acknowledgments are missing, and rejection of a panel that reports the wrong dimensions. Coordinator tests cover reconnecting while the source stays quiet, including idle hold. Physical orientation, power-cycle behavior, and end-to-end update latency still need a physical test. Use `bash panel-test.sh` from the project root for a first check.
 
 ## Pocket-Dongle-S3 firmware
 
 ESP-IDF v5.4.4 builds a diagnostics and standalone image for the N16R8. With empty settings it shows board checks on the LCD and lists BLE candidates over USB. After serial provisioning it can poll MiSTer Monitor or direct SSH, look up and cache ScreenScraper artwork, and send acknowledged 128×32 PNGs to an iPixel Color panel. [Firmware setup and bench checklist](../firmware/pocket-dongle-s3/README.md)
 
-Host verification exercised both MiSTer wire formats against the Linux adapters, simulated ScreenScraper metadata and media responses, reopened the rendered cache from a fresh process, and checked iPixel framing and acknowledgment codes. On-device board bring-up, live ScreenScraper access, and physical panel reconnect and SD persistence checks are pending.
+Host verification exercised both MiSTer wire formats against the Linux adapters, simulated ScreenScraper metadata and media responses, reopened the rendered cache from a fresh process, and checked iPixel framing and acknowledgment codes. On-device board bring-up, live ScreenScraper access from the dongle, and physical panel reconnect and SD persistence checks are pending.

@@ -25,6 +25,7 @@ from .displays.base import DisplayBackend
 from .displays.virtual import VirtualDisplay
 from .image_io import read_image_file, write_png
 from .models import IDENTITY_FIELDS, MAX_DIMENSION, DisplaySpec, GameEvent, GameIdentity
+from .panel_test import run_panel_test
 from .renderer import Renderer, RenderSettings
 from .sources.base import GameSource
 from .sources.manual import ManualSource
@@ -54,6 +55,8 @@ def _parser() -> argparse.ArgumentParser:
     doctor.add_argument("--check-source", action="store_true", help="probe the configured MiSTer")
     doctor.add_argument("--check-display", action="store_true", help="read the panel dimensions")
     commands.add_parser("discover", help="scan for nearby iPixel Color candidates")
+    panel = commands.add_parser("panel-test", help="send a temporary 128x32 iPixel test pattern")
+    panel.add_argument("--address", help="use a known Bluetooth address instead of scanning")
     render = commands.add_parser("render", help="fit a PNG or JPEG onto an RGB canvas")
     show = commands.add_parser("show", help="display one manual game")
     run = commands.add_parser("run", help="watch the configured game source")
@@ -251,6 +254,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "render":
             _render(args)
+            return 0
+        if args.command == "panel-test":
+            asyncio.run(run_panel_test(args.address))
             return 0
         if args.command == "discover":
             devices = asyncio.run(ipixel.discover())

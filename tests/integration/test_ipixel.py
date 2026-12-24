@@ -136,3 +136,60 @@ def test_discovery_lists_only_scan_candidates(
     monkeypatch.setattr(scanner.BleakScanner, "discover", scan)
     assert main(["discover"]) == 0
     assert capsys.readouterr().out == f'{ADDRESS} "LED Matrix"\n'
+
+
+@pytest.mark.parametrize("device_type", [134, 140])
+def test_panel_pattern(
+    panel: Panel,
+    device_type: int,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    panel.device_type = device_type
+
+    async def discover():
+        return [("00:00:00:00:00:00", "LED 1"), (ADDRESS, "LED 2")]
+
+    monkeypatch.setattr("openmarquee.displays.ipixel.discover", discover)
+    monkeypatch.setattr("builtins.input", lambda _: "2")
+    assert main(["panel-test"]) == 0
+    output = capsys.readouterr().out
+    assert f"Controller 0x{device_type:02X}, 128x32 RGB" in output
+    assert "Test pattern acknowledged" in output
+    assert panel.active == 0 and panel.brightness == [] and len(panel.images) == 1
+    with Image.open(BytesIO(panel.images[0])) as frame:
+        assert frame.mode == "RGB" and frame.size == (128, 32)
+        assert frame.getpixel((0, 0)) == (255, 0, 0)
+        assert frame.getpixel((127, 0)) == (0, 255, 0)
+        assert frame.getpixel((0, 31)) == (0, 0, 255)
+        assert frame.getpixel((127, 31)) == (255, 255, 0)
+        for x in range(5, 21):
+            for y in range(8, 24):
+                assert frame.getpixel((x, y)) == (255 * ((x + y) % 2),) * 3
+
+
+def test_panel_cancel_and_bad_selection(panel: Panel, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def discover():
+        return [(ADDRESS, "LED 1")]
+
+    monkeypatch.setattr("openmarquee.displays.ipixel.discover", discover)
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    assert main(["panel-test"]) == 0
+    monkeypatch.setattr("builtins.input", lambda _: "0")
+    assert main(["panel-test"]) == 1
+    assert main(["panel-test", "--address", "invalid"]) == 1
+    assert panel.connections == 0
+
+
+def test_panel_direct_address_errors(panel: Panel, capsys: pytest.CaptureFixture[str]) -> None:
+    args = ["panel-test", "--address", ADDRESS]
+    panel.device_type = 133
+    assert main(args) == 1
+    assert panel.images == [] and panel.active == 0
+    assert "reported 64x20" in capsys.readouterr().err
+    panel.device_type = 134
+    panel.acknowledge_images = False
+    assert main(args) == 1
+    assert panel.active == 0 and len(panel.images) == 1
+    result = capsys.readouterr()
+    assert "acknowledged" not in result.out and "upload failed" in result.err

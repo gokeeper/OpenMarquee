@@ -46,6 +46,12 @@ class IPixelDisplay:
     def is_connected(self) -> bool:
         return self._session is not None and bool(self._session.is_connected)
 
+    @property
+    def controller_type(self) -> int:
+        if self._session is None or not self.is_connected:
+            raise OSError("iPixel Color panel disconnected")
+        return self._session.get_device_info().device_type
+
     async def connect(self) -> None:
         if self.is_connected:
             return
@@ -64,7 +70,8 @@ class IPixelDisplay:
         if (info.width, info.height) != (self._spec.width, self._spec.height):
             raise DisplayConfigurationError(
                 f"iPixel panel reported {info.width}x{info.height}, "
-                f"configured display is {self._spec.width}x{self._spec.height}"
+                f"configured display is {self._spec.width}x{self._spec.height} "
+                f"(controller 0x{info.device_type:02X})"
             )
 
     async def show(self, frame: Image.Image) -> None:

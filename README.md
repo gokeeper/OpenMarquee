@@ -77,6 +77,8 @@ Both sources default to a one-second `poll_interval` and a three-second `timeout
 
 ## Use an iPixel Color panel
 
+For a first test on a Linux computer with Bluetooth, power on the panel, close the phone app and run `bash panel-test.sh` from this checkout. Select your panel to check the dimensions and send a temporary 128×32 test pattern. The launcher needs Python 3.11+, pip and BlueZ. It downloads dependencies into `build/` on first use. You can run it without a configuration file, MiSTer or ScreenScraper account.
+
 The BLE backend targets the 128×32 iPixel Color panel and has passed simulated transport tests. Physical validation is pending. Install the optional dependencies and scan for nearby candidates from Linux with BlueZ and a Bluetooth adapter. [Panel setup and compatibility](docs/integrations/ipixel-color.md)
 
 ```bash

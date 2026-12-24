@@ -4,7 +4,27 @@
 | --- | --- | --- | --- |
 | Flexible iPixel Color panel | 128×32 | pypixelcolor 0.5.0 on Linux and BlueZ | Simulated BLE transport passed. Physical panel, firmware, and latency pending. |
 
-Install from the repository root in the OpenMarquee virtual environment. Enable Bluetooth on the Linux host and close the phone app before connecting from Linux.
+## First panel test on Linux
+
+Power on the panel, enable Bluetooth and close the iPixel phone app. Stop any other client using the panel. With BlueZ, Python 3.11+ and pip available, run the following from the extracted project directory.
+
+```bash
+bash panel-test.sh
+```
+
+The first run downloads pinned packages into the project's `build/` directory. The launcher uses the active virtual environment when available. If you already installed OpenMarquee with the BLE extra, run `openmarquee panel-test` directly.
+
+Select your panel by number. Enter alone cancels. If its name lacks `LED`, find the address with `bluetoothctl scan on` and use `bash panel-test.sh --address AA:BB:CC:DD:EE:FF` with your device's actual address. This skips the selection prompt.
+
+The test reads the controller type and stops if its dimensions differ from 128×32. It sends one temporary PNG, preserves brightness and disconnects. The time printed includes PNG encoding, transfer and the final acknowledgment. Check the actual LEDs separately.
+
+![Enlarged test pattern with colored corners, checkerboard and right arrow](../panel-test-preview.png)
+
+Look for an unbroken outline, red and green above blue and yellow, a one-pixel checkerboard on the left, and an arrow pointing right. Note whether the pattern remains after disconnect. When reporting results, include the controller code, acknowledgment time or error, and any visual differences. Omit the scan list and Bluetooth addresses.
+
+## Game display setup
+
+Install from the repository root in the OpenMarquee virtual environment.
 
 ```bash
 pip install -c constraints.txt -e '.[ipixel]'
