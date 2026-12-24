@@ -66,5 +66,8 @@ The Pocket-Dongle-S3 reported ESP32-S3 chip revision 2, 16 MiB flash and 8 MiB P
 | Launch Galaga (Midway, Set 1) on MiSTer using direct SSH for detection | The panel showed the title fallback, then displayed the full-color Galaga logo after the ScreenScraper firmware update. |
 | Reboot the dongle with Galaga active | The LCD reported `ART: SD CACHE`. |
 | Power-cycle only the panel with Galaga still active | The dongle reconnected automatically and the logo returned without relaunching the game. |
+| Launch Warriors of Fate (Japan, `wofj`) using the Tenchi wo Kurau II MRA | The panel displayed the full-color Japanese logo after the firmware update in `27987d5`. |
+
+For `wofj`, a host replay of the ScreenScraper response matched game `44111` and selected `wheel(jp)`. The 181,571-byte PNG took 8.95 seconds over a simulated slow connection. The old six-second limit interrupted the transfer. With the 30-second limit, the firmware rendered the logo and read it back from cache. The logo fills the frame vertically and occupies the center 48×32 pixels, leaving 40 black columns on each side to preserve its proportions.
 
 Physical testing of MiSTer Monitor on the dongle, the alternate GNPE pin map and end-to-end timing remains open.
