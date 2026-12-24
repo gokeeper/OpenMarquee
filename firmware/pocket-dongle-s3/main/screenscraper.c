@@ -3,6 +3,7 @@
 #include "config.h"
 #include "http.h"
 #include "esp_timer.h"
+#include "esp_heap_caps.h"
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -137,10 +138,10 @@ static http_result_t request(const char *endpoint, int system, const char *key, 
     return response;
 }
 
-ss_status_t screenscraper_lookup(const game_t *game, ss_image_t *image,
+ss_status_t screenscraper_lookup(const game_t *game, frame_t *frame, artwork_info_t *info,
                                 bool (*current)(void *), void *context)
 {
-    *image = (ss_image_t){0};
+    *info = (artwork_info_t){0};
     int system = ss_system_id(game->system);
     if (!system || !*device_config->ss_devid || !*device_config->ss_devpassword) {
         last_status = system ? "credentials missing" : "unsupported system";
@@ -165,21 +166,55 @@ ss_status_t screenscraper_lookup(const game_t *game, ss_image_t *image,
         last_status = match.game_id == 0 ? "no unique match" : "invalid metadata";
         return match.game_id == 0 ? SS_MISS : SS_UNAVAILABLE;
     }
-    for (size_t i = 0; i < SS_MEDIA_COUNT; ++i) {
+    static const unsigned arcade_order[SS_MEDIA_COUNT] = {
+        SS_MARQUEE, SS_WHEEL_JP, SS_WHEEL_US, SS_WHEEL_WOR,
+    };
+    bool arcade = system == 75;
+    bool invalid = false;
+    for (size_t pos = 0; pos < SS_MEDIA_COUNT; ++pos) {
+        unsigned i = arcade ? arcade_order[pos] : pos;
         if (!(match.media & (1u << i))) continue;
         if (!current(context)) return SS_UNAVAILABLE;
         const char *media = ss_media_names[i];
         response = request("mediaJeu.php", match.system_id, "media", media, match.game_id);
         if (response.status == 404) continue;
-        if (!response.data) return SS_UNAVAILABLE;
+        if (!response.data) {
+            if (info->media) break;
+            return SS_UNAVAILABLE;
+        }
         if (response.length == 7 && memcmp(response.data, "NOMEDIA", 7) == 0) {
             free(response.data);
             continue;
         }
-        *image = (ss_image_t){response.data, response.length, match.game_id, media};
-        last_status = "image downloaded";
+
+        // ScreenScraper omits visible dimensions. Keep the first regional logo
+        // in the output frame while trying other wheels, one at a time.
+        frame_t *candidate = info->media ? heap_caps_malloc(sizeof(*frame), MALLOC_CAP_SPIRAM) : frame;
+        render_result_t result = candidate ? artwork_render(candidate, response.data, response.length)
+                                           : RENDER_FAILED;
+        free(response.data);
+        if (!candidate) break;
+        if (candidate != frame) {
+            if (result == RENDER_WIDE) {
+                frame->length = candidate->length;
+                memcpy(frame->png, candidate->png, frame->length);
+            }
+            free(candidate);
+            if (result != RENDER_WIDE) continue;
+        }
+        if (result == RENDER_FAILED) {
+            invalid = true;
+            if (!arcade) break;
+            continue;
+        }
+        *info = (artwork_info_t){match.game_id, media};
+        if (!arcade || i == SS_MARQUEE || result == RENDER_WIDE) break;
+    }
+    if (info->media) {
+        printf("ScreenScraper selected %s for game %d\n", info->media, info->game_id);
+        last_status = "artwork rendered";
         return SS_FOUND;
     }
-    last_status = "no matching artwork";
+    last_status = invalid ? "image decode failed" : "no matching artwork";
     return SS_MISS;
 }

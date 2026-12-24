@@ -99,7 +99,7 @@ Set `display.type: ipixel` and `display.address` to your panel's address in `con
 
 ## ScreenScraper and offline artwork
 
-OpenMarquee looks for local artwork first, then a cached image for the game. If ScreenScraper is enabled and the game can be matched, it downloads a wheel logo or marquee. Games without artwork fall back to title text. The cache is enabled by default and stores its database under `$XDG_CACHE_HOME/openmarquee` or `~/.cache/openmarquee`.
+OpenMarquee looks for local artwork first, then a cached image for the game. With ScreenScraper enabled, arcade games prefer a cabinet marquee, then a wide logo, then a regional logo. NES and SNES prefer regional logos by default. Games without artwork fall back to title text. The cache is enabled by default and stores its database under `$XDG_CACHE_HOME/openmarquee` or `~/.cache/openmarquee`.
 
 ScreenScraper lookup is opt-in. Set `artwork.screenscraper.enabled: true` and supply approved developer credentials through `OPENMARQUEE_SS_DEV_ID` and `OPENMARQUEE_SS_DEV_PASSWORD`. Set it to `false` to use local artwork and cached downloads offline. [ScreenScraper setup and matching rules](docs/integrations/screenscraper.md)
 

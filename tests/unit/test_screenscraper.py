@@ -296,3 +296,47 @@ def test_retry_after_expires_and_network_error_does_not_look_like_a_miss(
         assert calls == 2
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("marquee", "us_width", "expected", "attempts"),
+    [
+        ("available", 96, None, ["marquee"]),
+        ("missing", 96, "us", ["marquee", "wheel(jp)", "wheel(us)"]),
+        ("invalid", 95, "jp", ["marquee", "wheel(jp)", "wheel(us)"]),
+        ("missing", 0, "jp", ["marquee", "wheel(jp)", "wheel(us)"]),
+    ],
+)
+def test_arcade_marquee_then_wide_then_regional_logo(
+    marquee: str, us_width: int, expected: str | None, attempts: list[str]
+) -> None:
+    game = GameIdentity("mister", "arcade", "Example")
+    requested = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("jeuRecherche.php"):
+            return response({"jeux": [entry(1, system_id=6)]})
+        media = request.url.params["media"]
+        requested.append(media)
+        if media == "marquee" and marquee != "available":
+            return httpx.Response(
+                200, stream=httpx.ByteStream(b"NOMEDIA" if marquee == "missing" else b"bad image")
+            )
+        if media == "wheel(us)" and not us_width:
+            return httpx.Response(429)
+        width = {"marquee": 88, "wheel(jp)": 48, "wheel(us)": us_width}[media]
+        image = Image.new("RGBA", (128, 32))
+        image.paste("blue", (0, 0, width, 32))
+        data = BytesIO()
+        image.save(data, "PNG")
+        return httpx.Response(200, stream=httpx.ByteStream(data.getvalue()))
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            asset = await ScreenScraper(client, AUTH).lookup(
+                game, None, PREFS, ("marquee", "wheel")
+            )
+        assert asset and asset.region == expected
+        assert requested == attempts
+
+    asyncio.run(scenario())

@@ -145,7 +145,7 @@ static unsigned sample_channel(const raster_t *image, unsigned x, unsigned y, un
     return image->channels == 4 ? (pixel[channel] * pixel[3] + 127) / 255 : pixel[channel];
 }
 
-static bool fit(const raster_t *image, uint8_t *rgb)
+static bool fit(const raster_t *image, uint8_t *rgb, bool *wide)
 {
     unsigned min_x = 0, min_y = 0, max_x = image->width, max_y = image->height;
     if (image->channels == 4) {
@@ -164,6 +164,7 @@ static bool fit(const raster_t *image, uint8_t *rgb)
         if (!max_x) return false;
     }
     unsigned art_width = max_x - min_x, art_height = max_y - min_y;
+    *wide = art_width >= 3 * art_height;
     unsigned width = FRAME_WIDTH, height = FRAME_HEIGHT;
     if (art_width * height > art_height * width) height = art_height * width / art_width;
     else width = art_width * height / art_height;
@@ -193,25 +194,27 @@ static bool fit(const raster_t *image, uint8_t *rgb)
     return true;
 }
 
-bool artwork_render(frame_t *frame, const ss_image_t *image)
+render_result_t artwork_render(frame_t *frame, uint8_t *data, size_t length)
 {
     raster_t raster;
     bool decoded = false;
-    if (image->length >= 8 && png_sig_cmp(image->data, 0, 8) == 0)
-        decoded = png_decode(image->data, image->length, &raster);
-    else if (image->length >= 2 && image->data[0] == 0xff && image->data[1] == 0xd8)
-        decoded = jpeg_decode(image->data, image->length, &raster);
-    if (!decoded) return false;
+    if (length >= 8 && png_sig_cmp(data, 0, 8) == 0)
+        decoded = png_decode(data, length, &raster);
+    else if (length >= 2 && data[0] == 0xff && data[1] == 0xd8)
+        decoded = jpeg_decode(data, length, &raster);
+    if (!decoded) return RENDER_FAILED;
+    bool wide = false;
     uint8_t *rgb = heap_caps_calloc(1, RGB_SIZE, MALLOC_CAP_SPIRAM);
-    bool ok = rgb && fit(&raster, rgb) && encode(frame, rgb);
+    bool ok = rgb && fit(&raster, rgb, &wide) && encode(frame, rgb);
     free(rgb);
     free(raster.pixels);
-    return ok;
+    if (!ok) return RENDER_FAILED;
+    return wide ? RENDER_WIDE : RENDER_NARROW;
 }
 
 typedef struct { char png[112], metadata[112]; } cache_paths_t;
 
-static bool paths_for(const game_t *game, cache_paths_t *paths)
+static bool paths_for(const game_t *game, cache_paths_t *paths, bool legacy)
 {
     const char *name = *game->filename ? game->filename : game->title;
     uint8_t identity[sizeof(game->system) + sizeof(game->title) + 1];
@@ -228,8 +231,9 @@ static bool paths_for(const game_t *game, cache_paths_t *paths)
         basename[i * 2 + 1] = hex[hash[i] & 15];
     }
     basename[64] = 0;
-    snprintf(paths->png, sizeof(paths->png), CACHE_DIR "/%s.png", basename);
-    snprintf(paths->metadata, sizeof(paths->metadata), CACHE_DIR "/%s.json", basename);
+    const char *suffix = !legacy && !strcmp(game->system, "arcade") ? "-v2" : "";
+    snprintf(paths->png, sizeof(paths->png), CACHE_DIR "/%s%s.png", basename, suffix);
+    snprintf(paths->metadata, sizeof(paths->metadata), CACHE_DIR "/%s%s.json", basename, suffix);
     return true;
 }
 
@@ -253,13 +257,13 @@ static bool write_file(const char *path, const void *data, size_t length)
     return ok;
 }
 
-bool artwork_read(frame_t *frame, const game_t *game)
+static cache_result_t read_cached(frame_t *frame, const game_t *game, bool legacy)
 {
     cache_paths_t paths;
-    if (!paths_for(game, &paths)) return false;
+    if (!paths_for(game, &paths, legacy)) return CACHE_MISS;
     char metadata[384];
     size_t size = read_file(paths.metadata, metadata, sizeof(metadata) - 1);
-    if (!size) return false;
+    if (!size) return CACHE_MISS;
     metadata[size] = 0;
     cJSON *root = cJSON_ParseWithLengthOpts(metadata, size + 1, NULL, true);
     const cJSON *source = cJSON_GetObjectItemCaseSensitive(root, "source");
@@ -271,30 +275,42 @@ bool artwork_read(frame_t *frame, const game_t *game)
     char *end = NULL;
     uint32_t crc = ok ? strtoul(crc_text->valuestring, &end, 16) : 0;
     ok = ok && *end == 0;
+    const cJSON *media = cJSON_GetObjectItemCaseSensitive(root, "media");
+    bool marquee = cJSON_IsString(media) && !strcmp(media->valuestring, "marquee");
     cJSON_Delete(root);
-    if (!ok) return false;
+    if (!ok) return CACHE_MISS;
 
     size = read_file(paths.png, frame->png, sizeof(frame->png));
-    if (size < 24 || crc != esp_rom_crc32_le(0, frame->png, size)) return false;
+    if (size < 24 || crc != esp_rom_crc32_le(0, frame->png, size)) return CACHE_MISS;
     png_image image = {.version = PNG_IMAGE_VERSION};
     ok = png_image_begin_read_from_memory(&image, frame->png, size) &&
          image.width == FRAME_WIDTH && image.height == FRAME_HEIGHT;
     png_image_free(&image);
-    if (ok) frame->length = size;
-    return ok;
+    if (!ok) return CACHE_MISS;
+    frame->length = size;
+    return legacy && !marquee ? CACHE_UPGRADE : CACHE_READY;
 }
 
-bool artwork_store(const frame_t *frame, const game_t *game, const ss_image_t *image)
+cache_result_t artwork_read(frame_t *frame, const game_t *game)
+{
+    cache_result_t result = read_cached(frame, game, false);
+    // Keep the original pair intact until the new artwork is safely on disk.
+    if (result == CACHE_MISS && !strcmp(game->system, "arcade"))
+        return read_cached(frame, game, true);
+    return result;
+}
+
+bool artwork_store(const frame_t *frame, const game_t *game, const artwork_info_t *info)
 {
     cache_paths_t paths;
-    if (!paths_for(game, &paths) || (mkdir(CACHE_DIR, 0755) != 0 && errno != EEXIST)) return false;
+    if (!paths_for(game, &paths, false) || (mkdir(CACHE_DIR, 0755) != 0 && errno != EEXIST)) return false;
     char attribution[384];
     int length = snprintf(attribution, sizeof(attribution),
                           "{\"source\":\"screenscraper\","
                           "\"attribution\":\"ScreenScraper and contributors\","
                           "\"url\":\"https://www.screenscraper.fr/gameinfos.php?gameid=%d\","
                           "\"media\":\"%s\",\"crc32\":\"%08lx\"}\n",
-                          image->game_id, image->media,
+                          info->game_id, info->media,
                           (unsigned long)esp_rom_crc32_le(0, frame->png, frame->length));
     if (length <= 0 || (size_t)length >= sizeof(attribution)) return false;
     const char *png_temp = CACHE_DIR "/write.png.tmp", *meta_temp = CACHE_DIR "/write.json.tmp";

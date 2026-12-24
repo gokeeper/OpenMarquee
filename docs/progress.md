@@ -70,4 +70,6 @@ The Pocket-Dongle-S3 reported ESP32-S3 chip revision 2, 16 MiB flash and 8 MiB P
 
 For `wofj`, a host replay of the ScreenScraper response matched game `44111` and selected `wheel(jp)`. The 181,571-byte PNG took 8.95 seconds over a simulated slow connection. The old six-second limit interrupted the transfer. With the 30-second limit, the firmware rendered the logo and read it back from cache. The logo fills the frame vertically and occupies the center 48×32 pixels, leaving 40 black columns on each side to preserve its proportions.
 
+A later physical test displayed the wide blue Captain Commando logo for the World 911202 set (`captcomm`). With cabinet marquees now preferred, host replays of both games selected the illustrated marquee on Linux and in the firmware. The visible artwork covered 126×32 pixels for Warriors of Fate and 105×32 for Captain Commando. Both replays read back the selected artwork offline. The updated cabinet art still needs confirmation on the physical panel.
+
 Physical testing of MiSTer Monitor on the dongle, the alternate GNPE pin map and end-to-end timing remains open.

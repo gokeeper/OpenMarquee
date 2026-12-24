@@ -241,14 +241,14 @@ static unsigned media_mask(const cJSON *medias)
         const cJSON *entry;
         cJSON_ArrayForEach(entry, medias) {
             const char *type = string(field(entry, "type"));
-            if (strcmp(type, "marquee") == 0) mask |= 1u << 3;
+            if (strcmp(type, "marquee") == 0) mask |= 1u << SS_MARQUEE;
             if (strcmp(type, "wheel") != 0) continue;
             const char *region = string(field(entry, "region"));
             for (size_t i = 0; i < sizeof(regions) / sizeof(*regions); ++i)
                 if (strcmp(region, regions[i]) == 0) mask |= 1u << i;
         }
     } else if (cJSON_IsObject(medias)) {
-        if (*string(field(medias, "media_marquee"))) mask |= 1u << 3;
+        if (*string(field(medias, "media_marquee"))) mask |= 1u << SS_MARQUEE;
         const cJSON *wheels = field(medias, "media_wheels");
         const char *keys[] = {"media_wheel_jp", "media_wheel_us", "media_wheel_wor"};
         for (size_t i = 0; i < sizeof(keys) / sizeof(*keys); ++i)

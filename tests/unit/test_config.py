@@ -101,3 +101,15 @@ def test_mister_source_settings(tmp_path: Path) -> None:
         "poll_interval: 0.5, timeout: 2}"
     )
     assert load_config(config).source == MonitorSettings("http://mister:8081", 0.5, 2.0)
+
+
+def test_arcade_priority_preserves_console_order_and_media_allowlist(tmp_path: Path) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text("artwork: {media_priority: [wheel, marquee]}")
+    settings = load_config(path).screenscraper
+    assert settings.priority_for("arcade") == ("marquee", "wheel")
+    assert settings.priority_for("nes") == settings.priority_for("snes") == ("wheel", "marquee")
+    path.write_text("artwork: {media_priority: [wheel-hd, wheel]}")
+    assert load_config(path).screenscraper.priority_for("arcade") == ("wheel-hd", "wheel")
+    path.write_text("artwork: {arcade_media_priority: [wheel, marquee]}")
+    assert load_config(path).screenscraper.priority_for("arcade") == ("wheel", "marquee")

@@ -41,6 +41,15 @@ class ScreenScraperSettings:
     region_preferences: tuple[str, ...]
     media_priority: tuple[str, ...]
     game_ids: dict[str, int]
+    arcade_media_priority: tuple[str, ...] | None = None
+
+    def priority_for(self, system: str) -> tuple[str, ...]:
+        if system != "arcade":
+            return self.media_priority
+        if self.arcade_media_priority is not None:
+            return self.arcade_media_priority
+        # Retain the configured media types and wheel order.
+        return tuple(sorted(self.media_priority, key=lambda kind: kind != "marquee"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,6 +242,13 @@ def _screenscraper_settings(artwork: dict[str, object]) -> ScreenScraperSettings
             r"wheel|wheel-hd|marquee",
         ),
         game_ids,
+        _priority(
+            artwork["arcade_media_priority"],
+            "artwork.arcade_media_priority",
+            r"wheel|wheel-hd|marquee",
+        )
+        if "arcade_media_priority" in artwork
+        else None,
     )
 
 
@@ -294,7 +310,13 @@ def load_config(path: Path | None = None) -> Config:
     artwork = _mapping(
         data.get("artwork", {}),
         "artwork",
-        {"local_directory", "overrides", "screenscraper", "media_priority"},
+        {
+            "local_directory",
+            "overrides",
+            "screenscraper",
+            "media_priority",
+            "arcade_media_priority",
+        },
     )
     render = _mapping(
         data.get("render", {}), "render", {"margin", "background", "fit", "font_path"}

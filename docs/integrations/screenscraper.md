@@ -12,6 +12,8 @@ OpenMarquee uses ScreenScraper Web API v2 over HTTPS. Developer credentials are 
 ```yaml
 artwork:
   media_priority: [wheel, marquee]
+  # Arcade games automatically prefer marquees. To override that order, set
+  # arcade_media_priority: [wheel, marquee]
   screenscraper:
     enabled: true
     region_preferences: [jp, us, wor]
@@ -20,6 +22,10 @@ artwork:
     #   "arcade/example.mra": 1234
     #   "nes/super mario bros.": 1245
 ```
+
+Arcade games prefer cabinet marquees. If a marquee is missing or cannot be decoded, OpenMarquee tries regional logos in preference order. It uses the first logo at least three times as wide as it is tall after trimming transparency. If none qualify, it uses the first usable logo. NES and SNES keep their configured media and region order.
+
+On Linux, `media_priority` determines which media types are enabled. Arcade games move `marquee` to the front when it is enabled. Set `arcade_media_priority` to choose a separate list and order for arcade games. With the default settings, old arcade logos are still available offline while the next online lookup checks for a better match. Local overrides always win.
 
 Arcade searches use ScreenScraper’s MAME catalog (75), including its Arcade subsystems. A matched record’s own system ID is used to download media. NES and SNES searches require the matching console ID. The Arcade system list comes from the ScreenScraper system catalog and excludes its non-game system.
 

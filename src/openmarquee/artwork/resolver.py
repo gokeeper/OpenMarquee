@@ -51,31 +51,41 @@ class ArtworkResolver:
         if re.fullmatch(r"[a-z0-9]{2,8}", region):
             preferred = tuple(dict.fromkeys((region, *preferred)))
 
-        key = cache_key("screenscraper", game.key, game_id, preferred, self.settings.media_priority)
+        priority = self.settings.priority_for(game.system)
+        key = cache_key("screenscraper", game.key, game_id, preferred, priority)
+        legacy = None
+        if game.system == "arcade":
+            key = cache_key("arcade-wide-v1", key)
         miss_key = cache_key("screenscraper-miss-v3", key)
         if self.cache is not None:
             if (asset := await asyncio.to_thread(self.cache.asset, key)) is not None:
                 log.info("artwork_cache_hit")
                 return asset
+            if game.system == "arcade" and self.settings.arcade_media_priority is None:
+                old_key = cache_key(
+                    "screenscraper", game.key, game_id, preferred, self.settings.media_priority
+                )
+                legacy = await asyncio.to_thread(self.cache.asset, old_key)
+                # Only regional wheels need upgrading. Marquees have no region.
+                if legacy is not None and legacy.region is None and priority[0] == "marquee":
+                    return legacy
         if self.remote is None:
-            return None
+            return legacy
         if self.cache is not None and await asyncio.to_thread(self.cache.missed, miss_key):
-            return None
+            return legacy
 
         try:
             async with asyncio.timeout(LOOKUP_TIMEOUT):
-                asset = await self.remote.lookup(
-                    game, game_id, preferred, self.settings.media_priority
-                )
+                asset = await self.remote.lookup(game, game_id, preferred, priority)
         except (LookupUnavailable, TimeoutError) as error:
             log.info(
                 "screenscraper_unavailable",
                 extra={"details": {"reason": str(error) or "lookup_timed_out"}},
             )
-            return None
+            return legacy
         if self.cache is not None:
             if asset is None:
                 await asyncio.to_thread(self.cache.store_miss, miss_key)
             else:
                 await asyncio.to_thread(self.cache.store_asset, key, asset)
-        return asset
+        return asset or legacy

@@ -25,6 +25,8 @@ artwork:
   local_directory: ./artwork
   # overrides: ./artwork-overrides.yaml
   media_priority: [wheel, marquee]
+  # Arcade games automatically prefer marquees. To override that order, set
+  # arcade_media_priority: [wheel, marquee]
   screenscraper:
     enabled: false
     region_preferences: [jp, us, wor]

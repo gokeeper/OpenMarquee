@@ -170,8 +170,11 @@ def check_ssh(run, build: Path, recordings: list[Path]) -> None:
 
 def check_artwork(run, build: Path) -> None:
     (build / "sd").mkdir()
+    with Image.new("RGBA", (300, 60)) as image:
+        image.paste((0, 255, 0, 255), (120, 0, 180, 60))
+        image.save(build / "narrow.png")
     with Image.new("RGBA", (200, 100)) as image:
-        image.paste((255, 100, 0, 128), (50, 25, 150, 75))
+        image.paste((255, 100, 0, 128), (25, 25, 175, 75))
         image.save(build / "input.png")
     run("artwork")
     run("cache")
@@ -188,10 +191,19 @@ def check_artwork(run, build: Path) -> None:
         assert image.mode == "RGB"
         assert image.getpixel((0, 0)) == (0, 0, 0)
         assert image.getpixel((64, 16)) == (128, 50, 0)
-        assert image.getbbox() == (32, 0, 96, 32)
+        assert image.getbbox() == (16, 0, 112, 32)
     with Image.open(build / "title.png") as image:
         assert image.size == (128, 32) and image.getbbox()
-    metadata[0].with_suffix(".png").write_bytes(b"corrupted")
+    # Older firmware used an unsuffixed name. Show a cached wheel while upgrading.
+    current = metadata[0]
+    legacy = current.with_name(current.name.removesuffix("-v2.json") + ".json")
+    legacy.write_bytes(current.read_bytes())
+    current.with_suffix(".png").rename(legacy.with_suffix(".png"))
+    run("legacy")
+    assert (build / "rendered.png").read_bytes() == (build / "cached.png").read_bytes()
+    legacy.write_text(json.dumps({**attribution, "media": "marquee"}))
+    run("cache")
+    legacy.with_suffix(".png").write_bytes(b"corrupted")
     run("corrupt-cache")
 
 

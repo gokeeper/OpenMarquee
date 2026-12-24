@@ -203,6 +203,17 @@ def _media(
     ]
 
 
+def _inspect_image(data: bytes, arcade: bool) -> tuple[str, bool]:
+    image, media_type = decode_artwork(data)
+    if not arcade:
+        return media_type, False
+    bounds = image.getbbox()
+    if not bounds:
+        raise ImageInputError("empty artwork")
+    left, top, right, bottom = bounds
+    return media_type, right - left >= 3 * (bottom - top)
+
+
 def _retry_after(value: str | None) -> float:
     if value is None:
         return 60.0
@@ -376,20 +387,34 @@ class ScreenScraper:
             found_id = _required_id(details.get("id"))
             if (media_system := _media_system(details, system_id)) is None:
                 raise LookupUnavailable("mismatched_system")
+            fallback: ArtworkResult | None = None
+            arcade = game.system == "arcade"
+            invalid = False
             for kind, region in _media(details.get("medias", []), regions, priority):
+                if kind == "marquee" and fallback is not None:
+                    # An explicit wheel-first order takes precedence over the marquee.
+                    return fallback
                 name = f"{kind}({region})" if region else kind
-                data = await self._request(
-                    "mediaJeu.php",
-                    {"systemeid": media_system, "jeuid": found_id, "media": name, **MEDIA_SIZE},
-                    MAX_IMAGE_BYTES,
-                )
+                try:
+                    data = await self._request(
+                        "mediaJeu.php",
+                        {"systemeid": media_system, "jeuid": found_id, "media": name, **MEDIA_SIZE},
+                        MAX_IMAGE_BYTES,
+                    )
+                except LookupUnavailable:
+                    if fallback is not None:
+                        return fallback
+                    raise
                 if data is None or data.strip() == b"NOMEDIA":
                     continue
                 try:
-                    _, media_type = await asyncio.to_thread(decode_artwork, data)
+                    media_type, wide = await asyncio.to_thread(_inspect_image, data, arcade)
                 except ImageInputError as error:
-                    raise LookupUnavailable("invalid_image") from error
-                return ArtworkResult(
+                    if not arcade:
+                        raise LookupUnavailable("invalid_image") from error
+                    invalid = True
+                    continue
+                asset = ArtworkResult(
                     data,
                     media_type,
                     "screenscraper",
@@ -398,4 +423,9 @@ class ScreenScraper:
                     region,
                     "ScreenScraper and contributors",
                 )
-        return None
+                if not arcade or kind == "marquee" or wide:
+                    return asset
+                fallback = fallback or asset
+            if invalid and fallback is None:
+                raise LookupUnavailable("invalid_image")
+            return fallback

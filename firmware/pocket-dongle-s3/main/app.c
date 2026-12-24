@@ -1,4 +1,5 @@
 #include "artwork.h"
+#include "screenscraper.h"
 #include "board.h"
 #include "config.h"
 #include "font.h"
@@ -41,7 +42,6 @@ static const char *TAG = "openmarquee";
 static bool diagnostic, lcd_ok, sd_ok, usb_ok, usb_driver;
 static _Atomic int wifi_state, scan_result = SCAN_RUNNING, source_state, panel_state, art_state;
 static _Atomic int wifi_reason;
-static _Atomic bool decode_failed;
 static _Atomic unsigned active_generation;
 static TaskHandle_t panel_worker;
 static QueueHandle_t art_jobs;
@@ -210,38 +210,31 @@ static void artwork_task(void *unused)
     for (;;) {
         if (xQueueReceive(art_jobs, &job, pdMS_TO_TICKS(1000)) == pdTRUE) {
             if (!still_current(&job)) continue;
-            decode_failed = false;
-            if (sd_ok && artwork_read(frame, &job.game)) {
+            cache_result_t cached = sd_ok ? artwork_read(frame, &job.game) : CACHE_MISS;
+            if (cached != CACHE_MISS) {
                 publish_frame(&job, frame, ART_CACHE);
-                retry_at = INT64_MAX;
-                continue;
+                if (cached == CACHE_READY) {
+                    retry_at = INT64_MAX;
+                    continue;
+                }
+                puts("Checking for updated arcade artwork");
+            } else if (artwork_title(frame, &job.game)) {
+                publish_frame(&job, frame, ART_TITLE);
             }
-            if (artwork_title(frame, &job.game)) publish_frame(&job, frame, ART_TITLE);
             retry_at = 0;
         }
         int64_t now = esp_timer_get_time();
         if (!job.generation || !still_current(&job) || now < retry_at || wifi_state != WIFI_ONLINE ||
             !*device_config->ss_devid || time(NULL) < 1704067200) continue;
 
-        ss_image_t image;
-        decode_failed = false;
-        ss_status_t result = screenscraper_lookup(&job.game, &image, still_current, &job);
+        artwork_info_t info;
+        ss_status_t result = screenscraper_lookup(&job.game, frame, &info, still_current, &job);
         if (result == SS_FOUND) {
-            if (!still_current(&job)) {
-                free(image.data);
-                continue;
-            }
-            if (artwork_render(frame, &image)) {
-                publish_frame(&job, frame, ART_LIVE);
-                if (sd_ok && !artwork_store(frame, &job.game, &image))
-                    ESP_LOGW(TAG, "Could not save the artwork and attribution to microSD");
-                retry_at = INT64_MAX;
-            } else {
-                decode_failed = true;
-                ESP_LOGW(TAG, "Could not decode ScreenScraper artwork");
-                retry_at = esp_timer_get_time() + SECONDS(600);
-            }
-            free(image.data);
+            if (!still_current(&job)) continue;
+            publish_frame(&job, frame, ART_LIVE);
+            if (sd_ok && !artwork_store(frame, &job.game, &info))
+                ESP_LOGW(TAG, "Could not save the artwork and attribution to microSD");
+            retry_at = INT64_MAX;
         } else {
             printf("ScreenScraper %s\n", screenscraper_status());
             retry_at = esp_timer_get_time() + SECONDS(result == SS_MISS ? 600 : 30);
@@ -402,7 +395,6 @@ static void serial_status(void)
         else if (wifi_state != WIFI_ONLINE) status = "waiting for Wi-Fi";
         else if (time(NULL) < 1704067200) status = "waiting for clock sync (NTP)";
         else if (source_state != SOURCE_GAME) status = "waiting for game";
-        else if (decode_failed) status = "image decode failed";
         printf("ScreenScraper: %s.\n", status);
     }
     if ((wifi_state == WIFI_RETRY || wifi_state == WIFI_JOINING) && wifi_reason)

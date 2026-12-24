@@ -8,7 +8,7 @@ typedef struct {
     int per_minute, daily_remaining, misses_remaining;
 } ss_match_t;
 
-enum { SS_MEDIA_COUNT = 4 };
+enum { SS_WHEEL_JP, SS_WHEEL_US, SS_WHEEL_WOR, SS_MARQUEE, SS_MEDIA_COUNT };
 extern const char *const ss_media_names[SS_MEDIA_COUNT];
 
 int ss_system_id(const char *system);
