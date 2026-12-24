@@ -24,6 +24,14 @@ Use `pocket-dongle-s3-gnpe-full.bin` in the flash command if you have the altern
 
 Close the serial monitor first. Both OpenMarquee N16R8 builds use the factory app partition at **0x10000** and store settings below it. To preserve Wi-Fi, SSH, panel and ScreenScraper settings, write only the application binary at that offset. Use the matching LCD profile. Do not erase the flash or use a merged `*-full.bin` for this procedure.
 
+From this directory in an ESP-IDF shell, build and flash the app, then open the monitor. Send `status` to confirm the firmware version.
+
+```sh
+idf.py -p /dev/ttyACM0 -b 115200 app-flash monitor
+```
+
+For an already built application binary, use esptool directly.
+
 ```sh
 esptool --chip esp32s3 --port /dev/ttyACM0 --baud 115200 write_flash 0x10000 build/openmarquee-pocket-dongle-s3.bin
 esptool --chip esp32s3 --port /dev/ttyACM0 --baud 115200 verify_flash 0x10000 build/openmarquee-pocket-dongle-s3.bin
@@ -46,7 +54,7 @@ Replace `/dev/ttyACM0` with the dongle’s USB serial port. If it fails to enume
 | SD CLK / MOSI / MISO / CS | 17 / 18 / 16 / 47 | Verify against the PCB |
 | USB D− / D+ | 19 / 20, native USB Serial/JTAG | 19 / 20 |
 
-The default LCD profile uses a 160×80 landscape window at column 1 and row 26, with BGR and inversion for the IPS panel. Some boards wire the backlight directly to power. Use **Pocket-Dongle-S3 hardware** in `idf.py menuconfig` to select the alternate LCD map or adjust the backlight, window, color order, and SD pins. For a hardwired backlight, set its GPIO to `-1`. Both pin maps need confirmation on the actual board. [GPIO 10–14 board project](https://github.com/ouor/pocket-dongle-s3-0.96) · [GNPE LCD project](https://github.com/bcarroll/usbDisplay) · [GPIO 38 board configuration](https://github.com/ffrafat/t-dongle-lcd-esp32-s3)
+The default LCD profile uses a 160×80 landscape window at column 1 and row 26, with BGR and inversion for the IPS panel. Some boards wire the backlight directly to power. Use **Pocket-Dongle-S3 hardware** in `idf.py menuconfig` to select the alternate LCD map or adjust the backlight, window, color order, and SD pins. For a hardwired backlight, set its GPIO to `-1`. The default profile passed the [physical bench test](../../docs/progress.md#physical-bench-test). The alternate GNPE map still needs hardware confirmation. [GPIO 10–14 board project](https://github.com/ouor/pocket-dongle-s3-0.96) · [GNPE LCD project](https://github.com/bcarroll/usbDisplay) · [GPIO 38 board configuration](https://github.com/ffrafat/t-dongle-lcd-esp32-s3)
 
 ## Standalone setup
 

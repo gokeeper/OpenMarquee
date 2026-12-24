@@ -12,7 +12,7 @@ The preview uses Counterplay Games’ original Duelyst wordmark from the CC0 rel
 
 M0 and M1 deliver the installable CLI and an offline virtual display. The daemon skips duplicate games and identical frames, holds the last frame when the event file is missing or malformed, and retries failed display writes.
 
-The virtual display and manual source were verified on Linux with Python 3.14. Both MiSTer sources passed live tests for arcade and NES launches, browsing, return to the menu, and connection recovery. Physical LED panel validation is pending. [Milestone progress](docs/progress.md)
+The virtual display and manual source were verified on Linux with Python 3.14. Both MiSTer sources passed live tests for arcade and NES launches, browsing, return to the menu, and connection recovery. On the Pocket-Dongle-S3, direct MiSTer SSH drove a physical 128×32 iPixel panel. The Galaga logo returned automatically after the panel was power-cycled. [Milestone progress](docs/progress.md)
 
 ## Offline quickstart
 
@@ -79,7 +79,7 @@ Both sources default to a one-second `poll_interval` and a three-second `timeout
 
 For a first test on a Linux computer with Bluetooth, power on the panel, close the phone app and run `bash panel-test.sh` from this checkout. Select your panel to check the dimensions and send a temporary 128×32 test pattern. The launcher needs Python 3.11+, pip and BlueZ. It downloads dependencies into `build/` on first use. You can run it without a configuration file, MiSTer or ScreenScraper account.
 
-The BLE backend targets the 128×32 iPixel Color panel and has passed simulated transport tests. Physical validation is pending. Install the optional dependencies and scan for nearby candidates from Linux with BlueZ and a Bluetooth adapter. [Panel setup and compatibility](docs/integrations/ipixel-color.md)
+The Linux BLE backend targets the 128×32 iPixel Color panel and has passed simulated transport tests. Physical validation of the Linux driver is pending. Install the optional dependencies and scan for nearby candidates from Linux with BlueZ and a Bluetooth adapter. [Panel setup and compatibility](docs/integrations/ipixel-color.md)
 
 ```bash
 pip install -c constraints.txt -e '.[ipixel]'

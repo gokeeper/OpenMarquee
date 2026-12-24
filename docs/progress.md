@@ -13,7 +13,7 @@ Local PNG and JPEG artwork can be resolved by convention or an explicit override
 - `pytest` passed all 48 tests. Coverage includes a subprocess daemon run with malformed JSON, duplicate suppression, text fallback and idle blanking, plus simulated display failure, reconnect and latest-frame delivery.
 - `mypy src/openmarquee` reported no issues in 17 source files.
 
-Python 3.11 is the declared minimum. Runtime execution was verified on 3.14 only. CI and fresh-host deployment are pending. The prototype requires no runtime network access and uses local artwork directly. The persistent asset cache, ScreenScraper integration and physical LED driver remain later milestones. The panel model, measured dimensions, protocol, and hardware latency remain unverified. Project naming and the original-code license remain release decisions.
+Python 3.11 is the declared minimum. Runtime execution was verified on 3.14 only. CI and fresh-host deployment are pending. The prototype requires no runtime network access and uses local artwork directly. Project naming and the original-code license remain release decisions.
 
 ## M2 MiSTer sources
 
@@ -49,10 +49,22 @@ All 82 tests passed with the pinned dependencies. Verification uses synthetic ar
 
 The confirmed target is a 128×32 flexible iPixel Color panel. The Linux backend accepts a configured Bluetooth address, verifies the reported dimensions before uploading, and waits for the panel's transfer acknowledgments. The optional `discover` command scans for candidates and `doctor --check-display` queries the configured panel. The daemon keeps the BLE session open and replays the latest frame after connection loss. [iPixel Color setup](integrations/ipixel-color.md)
 
-All 100 tests passed with the BLE extra available. The CLI tests exercise the pinned upstream driver against simulated BLE responses. They cover the connection probe, PNG transfer, failure when acknowledgments are missing, and rejection of a panel that reports the wrong dimensions. Coordinator tests cover reconnecting while the source stays quiet, including idle hold. Physical orientation, power-cycle behavior, and end-to-end update latency still need a physical test. Use `bash panel-test.sh` from the project root for a first check.
+All 100 tests passed with the BLE extra available. The CLI tests exercise the pinned upstream driver against simulated BLE responses. They cover the connection probe, PNG transfer, failure when acknowledgments are missing, and rejection of a panel that reports the wrong dimensions. Coordinator tests cover reconnecting while the source stays quiet, including idle hold. Physical testing of the Linux driver is pending. Use `bash panel-test.sh` from the project root for a first check.
 
 ## Pocket-Dongle-S3 firmware
 
 ESP-IDF v5.4.4 builds a diagnostics and standalone image for the N16R8. With empty settings it shows board checks on the LCD and lists BLE candidates over USB. After serial provisioning it can poll MiSTer Monitor or direct SSH, look up and cache ScreenScraper artwork, and send acknowledged 128×32 PNGs to an iPixel Color panel. [Firmware setup and bench checklist](../firmware/pocket-dongle-s3/README.md)
 
-Host verification exercised both MiSTer wire formats against the Linux adapters, simulated ScreenScraper metadata and media responses, reopened the rendered cache from a fresh process, and checked iPixel framing and acknowledgment codes. On-device board bring-up, live ScreenScraper access from the dongle, and physical panel reconnect and SD persistence checks are pending.
+Host verification exercised both MiSTer wire formats against the Linux adapters, simulated ScreenScraper metadata and media responses, reopened the rendered cache from a fresh process, and checked iPixel framing and acknowledgment codes.
+
+### Physical bench test
+
+The Pocket-Dongle-S3 reported ESP32-S3 chip revision 2, 16 MiB flash and 8 MiB PSRAM. The default LCD and microSD pin maps worked. USB serial, SD write and readback, Wi-Fi and BLE discovery passed. The iPixel controller identified itself as `0x8C` (128×32).
+
+| Test | Observed result |
+| --- | --- |
+| Launch Galaga (Midway, Set 1) on MiSTer using direct SSH for detection | The panel showed the title fallback, then displayed the full-color Galaga logo after the ScreenScraper firmware update. |
+| Reboot the dongle with Galaga active | The LCD reported `ART: SD CACHE`. |
+| Power-cycle only the panel with Galaga still active | The dongle reconnected automatically and the logo returned without relaunching the game. |
+
+Physical testing of MiSTer Monitor on the dongle, the alternate GNPE pin map and end-to-end timing remains open.

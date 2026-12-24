@@ -3,6 +3,7 @@
 | Panel | Dimensions | Driver | Verification |
 | --- | --- | --- | --- |
 | Flexible iPixel Color panel | 128×32 | pypixelcolor 0.5.0 on Linux and BlueZ | Simulated BLE transport passed. Physical panel, firmware, and latency pending. |
+| Flexible iPixel Color panel, controller `0x8C` | 128×32 | Pocket-Dongle-S3 with ESP-IDF NimBLE | Physical test passed for title text, color artwork and automatic image restoration after a panel power cycle. |
 
 ## First panel test on Linux
 
@@ -58,4 +59,4 @@ On the physical panel, verify orientation with a 128×32 image with distinct col
 
 ## ESP32-S3 path
 
-The Pocket-Dongle-S3 firmware uses the ESP-IDF NimBLE GATT client to verify a configured 128×32 panel, upload PNGs with window and final acknowledgments, and replay the latest frame after reconnecting. It can run from either MiSTer Monitor or direct SSH and resolve artwork on the dongle. Physical panel verification is pending. [Firmware and hardware checklist](../../firmware/pocket-dongle-s3/README.md)
+The Pocket-Dongle-S3 firmware uses the ESP-IDF NimBLE GATT client to verify a configured 128×32 panel, upload PNGs with window and final acknowledgments, and replay the latest frame after reconnecting. It can run from either MiSTer Monitor or direct SSH and resolve artwork on the dongle. The [physical bench test](../progress.md#physical-bench-test) used direct SSH. [Firmware and hardware checklist](../../firmware/pocket-dongle-s3/README.md)
