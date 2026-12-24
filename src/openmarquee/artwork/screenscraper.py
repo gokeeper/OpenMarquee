@@ -28,13 +28,22 @@ METADATA_TIMEOUT = 18.0
 MEDIA_TIMEOUT = 6.0
 MEDIA_SIZE: dict[str, int | str] = {"maxwidth": 512, "maxheight": 256, "outputformat": "png"}
 LOOKUP_TIMEOUT = 25.0
+_REGION = (
+    r"usa|japan|europe|world|asia|korea|australia|canada|brazil|china|taiwan|hong kong|"
+    r"france|germany|spain|italy|sweden|uk"
+)
 _ROM_TAG = re.compile(
-    r"(?:usa|japan|europe|world|asia|korea|australia|canada|brazil|china|taiwan|hong kong|"
-    r"france|germany|spain|italy|sweden|uk|nes|snes|rev\.?\s+[a-z0-9]+|"
+    rf"(?:{_REGION}|nes|snes|rev\.?\s+[a-z0-9]+|"
     r"v\d+(?:\.\d+)*|set\s+\d+[a-z]?)",
     re.IGNORECASE,
 )
 _ARCADE_SET = re.compile(r"set\s+\d+[a-z]?", re.IGNORECASE)
+_ARCADE_DATE = re.compile(
+    rf"(?:{_REGION}) [0-9]{{2}}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])", re.IGNORECASE
+)
+_ARCADE_SUBTITLE = re.compile(
+    r"^(\S+(?: \S+)+? (?:II|III|IV|V|VI|VII|VIII|IX|X)) (?=[a-z0-9])", re.IGNORECASE
+)
 _TRAILING_TAG = re.compile(r"\s+\(([^()]+)\)$")
 log = logging.getLogger(__name__)
 
@@ -86,13 +95,22 @@ def catalog_title(game: GameIdentity) -> str:
     title = game.title
     while match := _TRAILING_TAG.search(title):
         tags = [tag.strip() for tag in match[1].split(",")]
-        if all(_ROM_TAG.fullmatch(tag) for tag in tags) or (
-            game.system == "arcade" and len(tags) == 2 and _ARCADE_SET.fullmatch(tags[-1])
-        ):
+        if all(
+            _ROM_TAG.fullmatch(tag) or (game.system == "arcade" and _ARCADE_DATE.fullmatch(tag))
+            for tag in tags
+        ) or (game.system == "arcade" and len(tags) == 2 and _ARCADE_SET.fullmatch(tags[-1])):
             title = title[: match.start()]
         else:
             break
     return title
+
+
+def _search_term(query: str, system_id: int) -> str:
+    # MRA filenames may omit a catalog colon after a sequel number. Keep the
+    # entire cleaned title for ranking, including every word of the subtitle.
+    if system_id == SYSTEM_IDS["arcade"] and (match := _ARCADE_SUBTITLE.match(query)):
+        return match[1]
+    return query
 
 
 def _title_words(title: str) -> tuple[str, ...]:
@@ -129,6 +147,8 @@ def _match_game(
 ) -> dict[str, object] | None:
     if not isinstance(value, list):
         raise LookupUnavailable("invalid_response")
+    if value == [{}]:  # ScreenScraper also uses a single empty record for no results.
+        return None
     exact, cleaned, words = _title(title), _title(query), _title_words(query)
     ranked: dict[int, dict[int, dict[str, object]]] = {}
     for candidate in value:
@@ -310,7 +330,11 @@ class ScreenScraper:
         if game_id is None:
             data = await self._request(
                 "jeuRecherche.php",
-                {"output": "json", "systemeid": system_id, "recherche": query},
+                {
+                    "output": "json",
+                    "systemeid": system_id,
+                    "recherche": _search_term(query, system_id),
+                },
                 MAX_JSON_BYTES,
             )
         else:

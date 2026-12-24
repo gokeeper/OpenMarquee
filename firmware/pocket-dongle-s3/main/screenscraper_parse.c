@@ -44,15 +44,24 @@ static bool set_tag(const char *tag)
     return *end == 0;
 }
 
-static bool rom_tag(const char *tag)
+static bool rom_tag(const char *tag, bool arcade)
 {
-    static const char *const known[] = {
+    static const char *const region_names[] = {
         "usa", "japan", "europe", "world", "asia", "korea", "australia", "canada", "brazil",
-        "china", "taiwan", "hong kong", "france", "germany", "spain", "italy", "sweden",
-        "uk", "nes", "snes",
+        "china", "taiwan", "hong kong", "france", "germany", "spain", "italy", "sweden", "uk",
     };
-    for (size_t i = 0; i < sizeof(known) / sizeof(*known); ++i)
-        if (strcasecmp(tag, known[i]) == 0) return true;
+    if (!strcasecmp(tag, "nes") || !strcasecmp(tag, "snes")) return true;
+    for (size_t i = 0; i < sizeof(region_names) / sizeof(*region_names); ++i) {
+        size_t n = strlen(region_names[i]);
+        if (strncasecmp(tag, region_names[i], n) != 0) continue;
+        if (!tag[n]) return true;
+        if (!arcade || tag[n] != ' ') continue;
+        const char *date = tag + n + 1;
+        if (strlen(date) != 6 || strspn(date, "0123456789") != 6) continue;
+        int month = (date[2] - '0') * 10 + date[3] - '0';
+        int day = (date[4] - '0') * 10 + date[5] - '0';
+        if (month >= 1 && month <= 12 && day >= 1 && day <= 31) return true;
+    }
     if (set_tag(tag)) return true;
     if (tolower((unsigned char)tag[0]) == 'v' && isdigit((unsigned char)tag[1])) {
         const char *p = tag + 1 + strspn(tag + 1, "0123456789");
@@ -81,12 +90,33 @@ static bool strip_suffix(char *suffix, bool arcade)
         while (isspace((unsigned char)*part)) ++part;
         size_t len = strlen(part);
         while (len && isspace((unsigned char)part[len - 1])) part[--len] = 0;
-        if (!rom_tag(part)) all_tags = false;
+        if (!rom_tag(part, arcade)) all_tags = false;
         last = part;
         ++count;
         part = comma ? comma + 1 : NULL;
     }
     return all_tags || (arcade && count == 2 && *suffix && set_tag(last));
+}
+
+size_t ss_search_term_length(const char *query, int system)
+{
+    // A colon separating an arcade sequel and its subtitle may be missing
+    // from the MRA filename. Use at least two words plus the sequel number.
+    if (system != 75) return strlen(query);
+    static const char *const sequels[] = {"II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"};
+    const char *word = query;
+    for (unsigned index = 0; *word; ++index) {
+        const char *end = strchr(word, ' ');
+        if (!end) break;
+        if (index >= 2 && isalnum((unsigned char)end[1])) {
+            size_t n = end - word;
+            for (size_t i = 0; i < sizeof(sequels) / sizeof(*sequels); ++i)
+                if (strlen(sequels[i]) == n && !strncasecmp(word, sequels[i], n))
+                    return end - query;
+        }
+        word = end + 1;
+    }
+    return strlen(query);
 }
 
 void ss_search_title(const char *title, int system, char *query, size_t capacity)

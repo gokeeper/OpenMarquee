@@ -67,7 +67,9 @@ def test_unique_match_and_region_fallback_use_only_official_endpoints() -> None:
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("entries", [[], [entry(1, title="Similar Example")], [entry(1), entry(2)]])
+@pytest.mark.parametrize(
+    "entries", [[], [{}], [entry(1, title="Similar Example")], [entry(1), entry(2)]]
+)
 def test_missing_and_ambiguous_titles_skip_downloads(entries: list[dict]) -> None:
     def handle(request: httpx.Request) -> httpx.Response:
         assert request.url.path.endswith("jeuRecherche.php")
@@ -78,6 +80,38 @@ def test_missing_and_ambiguous_titles_skip_downloads(entries: list[dict]) -> Non
             assert await ScreenScraper(client, AUTH).lookup(GAME, None, PREFS, MEDIA) is None
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("system", "title", "expected"),
+    [
+        ("arcade", "Warriors of Fate (World 921031)", "Warriors of Fate"),
+        ("arcade", "Sangokushi II (Asia 921005)", "Sangokushi II"),
+        ("arcade", "Game (Japan 921332)", "Game (Japan 921332)"),
+        ("arcade", "Game (Revision 921031)", "Game (Revision 921031)"),
+        ("nes", "Game (Japan 921031)", "Game (Japan 921031)"),
+    ],
+)
+def test_arcade_release_tags(system: str, title: str, expected: str) -> None:
+    assert screenscraper.catalog_title(GameIdentity("mister", system, title)) == expected
+
+
+def test_arcade_subtitle_is_required_after_shorter_search() -> None:
+    title = "Tenchi wo Kurau II Sekiheki no Tatakai (Japan 921031)"
+    cleaned = screenscraper.catalog_title(GameIdentity("mister", "arcade", title))
+    assert cleaned == "Tenchi wo Kurau II Sekiheki no Tatakai"
+    assert screenscraper._search_term(cleaned, 75) == "Tenchi wo Kurau II"
+    assert screenscraper._search_term(cleaned, 3) == cleaned
+    candidates = [
+        entry(1, system_id=6, title="Tenchi wo Kurau II"),
+        entry(2, system_id=6, title="Tenchi wo Kurau II: Another Subtitle"),
+    ]
+    assert screenscraper._match_game(candidates, title, cleaned, 75) is None
+    for game_id in (3, 4):
+        candidates.append(
+            entry(game_id, system_id=6, title="Tenchi wo Kurau II: Sekiheki no Tatakai")
+        )
+    assert screenscraper._match_game(candidates, title, cleaned, 75) is None
 
 
 def test_explicit_id_reads_details_and_honors_reported_daily_quota() -> None:
@@ -103,6 +137,25 @@ def test_explicit_id_reads_details_and_honors_reported_daily_quota() -> None:
 @pytest.mark.parametrize(
     ("game", "query", "search_system", "media_system", "candidates", "expected_id"),
     [
+        (
+            GameIdentity(
+                "mister", "arcade", "Tenchi wo Kurau II Sekiheki no Tatakai (Japan 921031)"
+            ),
+            "Tenchi wo Kurau II",
+            "75",
+            "6",
+            [
+                entry(1, system_id=6, title="Tenchi wo Kurau II"),
+                {
+                    **entry(44111, system_id=6),
+                    "noms": [
+                        {"region": "wor", "text": "Warriors of Fate"},
+                        {"region": "jp", "text": "Tenchi wo Kurau II: Sekiheki no Tatakai"},
+                    ],
+                },
+            ],
+            "44111",
+        ),
         (
             GameIdentity("mister", "arcade", "Galaga (Midway, Set 1)"),
             "Galaga",

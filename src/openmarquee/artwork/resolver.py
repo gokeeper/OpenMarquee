@@ -52,7 +52,7 @@ class ArtworkResolver:
             preferred = tuple(dict.fromkeys((region, *preferred)))
 
         key = cache_key("screenscraper", game.key, game_id, preferred, self.settings.media_priority)
-        miss_key = cache_key("screenscraper-miss-v2", key)
+        miss_key = cache_key("screenscraper-miss-v3", key)
         if self.cache is not None:
             if (asset := await asyncio.to_thread(self.cache.asset, key)) is not None:
                 log.info("artwork_cache_hit")

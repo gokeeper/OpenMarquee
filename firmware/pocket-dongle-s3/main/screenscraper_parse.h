@@ -12,5 +12,6 @@ enum { SS_MEDIA_COUNT = 4 };
 extern const char *const ss_media_names[SS_MEDIA_COUNT];
 
 int ss_system_id(const char *system);
+size_t ss_search_term_length(const char *query, int system);
 void ss_search_title(const char *title, int system, char *query, size_t capacity);
 ss_match_t ss_metadata(const char *json, size_t length, const char *title, const char *query, int system);

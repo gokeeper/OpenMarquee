@@ -145,7 +145,11 @@ ss_status_t screenscraper_lookup(const game_t *game, int64_t now, ss_image_t *im
 
     char query[sizeof(game->title)];
     ss_search_title(game->title, system, query, sizeof(query));
+    size_t end = ss_search_term_length(query, system);
+    char saved = query[end];
+    query[end] = 0;
     http_result_t response = request("jeuRecherche.php", system, "recherche", query, 0, now);
+    query[end] = saved; // Match against the full title, never the search prefix alone.
     if (!response.data) return response.status == 404 ? SS_MISS : SS_UNAVAILABLE;
     ss_match_t match = ss_metadata((const char *)response.data, response.length, game->title, query,
                                   system);
