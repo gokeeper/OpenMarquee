@@ -58,11 +58,13 @@ def compile_harness(idf: Path, build: Path) -> Path:
             '-DSD_ROOT="sd"',
             *[f"-I{path}" for path in (host, main, cjson, jpeg, mjson)],
             str(host / "verify.c"),
+            str(host / "http_client.c"),
             *[
                 str(main / f"{name}.c")
                 for name in (
                     "artwork",
                     "font",
+                    "http",
                     "mister_parse",
                     "panel_protocol",
                     "screenscraper",
@@ -212,9 +214,10 @@ def main() -> None:
 
         check_monitors(run, build, [p.resolve() for p in args.monitor_recording])
         check_ssh(run, build, [p.resolve() for p in args.ssh_recording])
+        run("http")
         check_artwork(run, build)
         run("protocol")
-    print("Passed MiSTer replay, simulated ScreenScraper, PNG cache, and iPixel framing checks.")
+    print("Passed MiSTer replay, HTTP streaming, ScreenScraper mocks, PNG cache and iPixel checks.")
 
 
 if __name__ == "__main__":

@@ -225,7 +225,7 @@ static void artwork_task(void *unused)
 
         ss_image_t image;
         decode_failed = false;
-        ss_status_t result = screenscraper_lookup(&job.game, now, &image, still_current, &job);
+        ss_status_t result = screenscraper_lookup(&job.game, &image, still_current, &job);
         if (result == SS_FOUND) {
             if (!still_current(&job)) {
                 free(image.data);
@@ -239,12 +239,12 @@ static void artwork_task(void *unused)
             } else {
                 decode_failed = true;
                 ESP_LOGW(TAG, "Could not decode ScreenScraper artwork");
-                retry_at = now + SECONDS(600);
+                retry_at = esp_timer_get_time() + SECONDS(600);
             }
             free(image.data);
         } else {
             printf("ScreenScraper %s\n", screenscraper_status());
-            retry_at = now + SECONDS(result == SS_MISS ? 600 : 30);
+            retry_at = esp_timer_get_time() + SECONDS(result == SS_MISS ? 600 : 30);
         }
     }
 }

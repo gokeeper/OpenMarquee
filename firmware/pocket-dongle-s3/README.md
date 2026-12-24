@@ -99,7 +99,9 @@ reboot
 
 Use the standard developer password in `ss_devpassword`. Optionally include `ss_user` and `ss_password` together. Live artwork needs a working network connection and clock sync for HTTPS. The device matches catalog titles within Arcade, NES or SNES and removes recognized region, revision, and arcade set tags from the search term. It requests the matched system’s advertised wheel or marquee at up to 512×256, trims transparent borders, and fits the PNG or baseline JPEG onto a black 128×32 frame. It saves the PNG with JSON attribution and a checksum under `/openmarquee` on microSD. The cache is checked first on later launches and after a reboot. While artwork is unavailable the panel displays the title using the firmware’s compact ASCII font. [ScreenScraper Web API](https://www.screenscraper.fr/webapi2.php)
 
-If the panel stays on title text, send `status` over USB. In standalone mode the ScreenScraper line reports missing credentials, clock sync, search and download progress, or the last lookup result. Search and image logs include HTTP status and byte count. HTTP 0 means the client did not receive a usable HTTP status. A valid clock is required before the first request. A rejected login needs corrected settings and a reboot. Keep credentials and API URLs private.
+If the panel stays on title text, send `status` over USB. In standalone mode the ScreenScraper line reports missing credentials, clock sync, search and download progress, or the last lookup result. A valid clock is required before the first request. A rejected login needs corrected settings and a reboot. Keep credentials and API URLs private.
+
+Search and image logs include HTTP status, bytes read and elapsed time. HTTP 0 means the client did not receive a usable HTTP status. HTTP 200 can still be followed by a download error. The dongle allows 30 seconds for an image request, including connection setup, and limits the image to 1 MiB. It reports partial byte counts for troubleshooting and discards incomplete images. After a transfer error, leave the game running for at least a minute for an automatic retry.
 
 ## Standalone bench checks
 

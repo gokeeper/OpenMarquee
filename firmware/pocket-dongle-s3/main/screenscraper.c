@@ -2,6 +2,7 @@
 #include "screenscraper_parse.h"
 #include "config.h"
 #include "http.h"
+#include "esp_timer.h"
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -63,10 +64,11 @@ static char *encode(char *out, const char *input)
 }
 
 static http_result_t request(const char *endpoint, int system, const char *key, const char *value,
-                             int media_game, int64_t now)
+                             int media_game)
 {
     bool metadata = media_game == 0;
-    if (!reserve(now, metadata)) return (http_result_t){0};
+    int64_t start = esp_timer_get_time();
+    if (!reserve(start, metadata)) return (http_result_t){0};
     last_status = metadata ? "searching" : "downloading artwork";
     const char *const names[] = {"devid", "devpassword", "ssid", "sspassword", key};
     const char *const values[] = {device_config->ss_devid, device_config->ss_devpassword,
@@ -88,16 +90,18 @@ static http_result_t request(const char *endpoint, int system, const char *key, 
         end = encode(end, values[i]);
     }
 
+    // The image budget includes DNS, TLS and the entire PNG over shared Wi-Fi/BLE.
     http_result_t response = http_get(url, metadata ? MAX_METADATA : MAX_MEDIA, true,
-                                     metadata ? 18000 : 6000);
+                                     metadata ? 18000 : 30000);
     free(url);
 
-    printf("ScreenScraper %s HTTP %d, %zu bytes\n", metadata ? "search" : "image",
-           response.status, response.length);
+    int64_t now = esp_timer_get_time();
+    printf("ScreenScraper %s HTTP %d, %zu bytes in %ld ms\n", metadata ? "search" : "image",
+           response.status, response.length, (long)((now - start) / 1000));
     switch (response.status) {
     case 200:
         if (!response.data) {
-            last_status = "incomplete or oversized response";
+            last_status = response.error ? response.error : "incomplete response";
             blocked_until = now + 60 * SECOND_US;
         } else if (strncasecmp((const char *)response.data, "Erreur de login", 15) == 0) {
             last_status = "login rejected";
@@ -126,14 +130,14 @@ static http_result_t request(const char *endpoint, int system, const char *key, 
         daily_remaining = misses_remaining = -1;
         break;
     default:
-        last_status = response.status ? "HTTP error" : "connection or timeout error";
+        last_status = response.error ? response.error : "HTTP error";
         blocked_until = now + 60 * SECOND_US;
         break;
     }
     return response;
 }
 
-ss_status_t screenscraper_lookup(const game_t *game, int64_t now, ss_image_t *image,
+ss_status_t screenscraper_lookup(const game_t *game, ss_image_t *image,
                                 bool (*current)(void *), void *context)
 {
     *image = (ss_image_t){0};
@@ -148,7 +152,7 @@ ss_status_t screenscraper_lookup(const game_t *game, int64_t now, ss_image_t *im
     size_t end = ss_search_term_length(query, system);
     char saved = query[end];
     query[end] = 0;
-    http_result_t response = request("jeuRecherche.php", system, "recherche", query, 0, now);
+    http_result_t response = request("jeuRecherche.php", system, "recherche", query, 0);
     query[end] = saved; // Match against the full title, never the search prefix alone.
     if (!response.data) return response.status == 404 ? SS_MISS : SS_UNAVAILABLE;
     ss_match_t match = ss_metadata((const char *)response.data, response.length, game->title, query,
@@ -165,7 +169,7 @@ ss_status_t screenscraper_lookup(const game_t *game, int64_t now, ss_image_t *im
         if (!(match.media & (1u << i))) continue;
         if (!current(context)) return SS_UNAVAILABLE;
         const char *media = ss_media_names[i];
-        response = request("mediaJeu.php", match.system_id, "media", media, match.game_id, now);
+        response = request("mediaJeu.php", match.system_id, "media", media, match.game_id);
         if (response.status == 404) continue;
         if (!response.data) return SS_UNAVAILABLE;
         if (response.length == 7 && memcmp(response.data, "NOMEDIA", 7) == 0) {

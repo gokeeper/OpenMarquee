@@ -12,5 +12,5 @@ typedef struct {
 typedef enum { SS_UNAVAILABLE, SS_MISS, SS_FOUND } ss_status_t;
 
 const char *screenscraper_status(void);
-ss_status_t screenscraper_lookup(const game_t *game, int64_t now, ss_image_t *image,
+ss_status_t screenscraper_lookup(const game_t *game, ss_image_t *image,
                                 bool (*current)(void *), void *context);

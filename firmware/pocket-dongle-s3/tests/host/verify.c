@@ -1,6 +1,7 @@
 #include "artwork.h"
 #include "config.h"
-#include "http.h"
+#include "esp_http_client.h"
+#include "esp_timer.h"
 #include "screenscraper_parse.h"
 
 #include <assert.h>
@@ -50,11 +51,10 @@ static void save_file(const char *path, const frame_t *frame)
     assert(fclose(file) == 0);
 }
 
-http_result_t http_get(const char *url, size_t limit, bool tls, int timeout_ms)
+http_result_t mock_response(const char *url, int timeout_ms)
 {
     bool metadata = strstr(url, "jeuRecherche.php") != NULL;
-    assert(tls && timeout_ms == (metadata ? 18000 : 6000));
-    assert(limit == (metadata ? 6 : 1) * 1024 * 1024);
+    assert(timeout_ms == (metadata ? 18000 : 30000));
     assert(strncmp(url, "https://api.screenscraper.fr/api2/", sizeof("https://api.screenscraper.fr/api2/") - 1) == 0);
     assert(strstr(url, "devid=fake%2Bdev") && strstr(url, "devpassword=fake%26pass"));
     if (metadata) assert(strstr(url, "systemeid=75"));
@@ -82,7 +82,7 @@ http_result_t http_get(const char *url, size_t limit, bool tls, int timeout_ms)
         memcpy(mock, first, sizeof(first) - 1);
         memset(mock + sizeof(first) - 1, 'x', padding);
         memcpy(mock + sizeof(first) - 1 + padding, last, sizeof(last));
-        return (http_result_t){mock, size - 1, 200, 0};
+        return (http_result_t){.data = mock, .length = size - 1, .status = 200};
     }
     case 2:
         assert(strstr(url, "systemeid=155"));
@@ -91,12 +91,13 @@ http_result_t http_get(const char *url, size_t limit, bool tls, int timeout_ms)
     case 3:
         assert(strstr(url, "systemeid=155"));
         assert(strstr(url, "media=wheel%28us%29"));
-        return (http_result_t){image_bytes, image_len, 200, 0};
+        return (http_result_t){.data = image_bytes, .length = image_len, .status = 200};
     case 4:
+        mock_time_us += 2000000; // Retry-After starts when the response arrives.
         return (http_result_t){.status = 429, .retry_after = 45};
     case 5: {
         const char mock[] = "{\"response\":{\"jeux\":[]}}";
-        return (http_result_t){(uint8_t *)strdup(mock), sizeof(mock) - 1, 200, 0};
+        return (http_result_t){.data = (uint8_t *)strdup(mock), .length = sizeof(mock) - 1, .status = 200};
     }
     case 6: {
         assert(metadata && strstr(url, "&recherche=Tenchi%20wo%20Kurau%20II"));
@@ -108,15 +109,15 @@ http_result_t http_get(const char *url, size_t limit, bool tls, int timeout_ms)
             "{\"region\":\"wor\",\"text\":\"Warriors of Fate\"},"
             "{\"region\":\"jp\",\"text\":\"Tenchi wo Kurau II: Sekiheki no Tatakai\"}],"
             "\"medias\":[{\"type\":\"wheel\",\"region\":\"jp\"}]}]}}";
-        return (http_result_t){(uint8_t *)strdup(mock), sizeof(mock) - 1, 200, 0};
+        return (http_result_t){.data = (uint8_t *)strdup(mock), .length = sizeof(mock) - 1, .status = 200};
     }
     case 7:
         assert(!metadata && strstr(url, "systemeid=6&jeuid=44111&"));
         assert(strstr(url, "media=wheel%28jp%29"));
-        return (http_result_t){image_bytes, image_len, 200, 0};
+        return (http_result_t){.data = image_bytes, .length = image_len, .status = 200};
     case 8: {
         const char mock[] = "Erreur de login";
-        return (http_result_t){(uint8_t *)strdup(mock), sizeof(mock) - 1, 200, 0};
+        return (http_result_t){.data = (uint8_t *)strdup(mock), .length = sizeof(mock) - 1, .status = 200};
     }
     default:
         assert(!"Unexpected ScreenScraper request");
@@ -135,7 +136,8 @@ static void simulate_artwork(void)
     image_bytes = read_file("input.png", &image_len);
     ss_image_t image;
     frame_t frame;
-    assert(screenscraper_lookup(&example, 0, &image, active, NULL) == SS_FOUND);
+    mock_time_us = 0;
+    assert(screenscraper_lookup(&example, &image, active, NULL) == SS_FOUND);
     assert(image.game_id == 2 && strcmp(image.media, "wheel(us)") == 0);
     assert(artwork_render(&frame, &image));
     assert(artwork_store(&frame, &example, &image));
@@ -151,16 +153,20 @@ static void simulate_artwork(void)
     assert(frame.length == cleaned.length && !memcmp(frame.png, cleaned.png, frame.length));
 
     const int64_t second = 1000000;
-    assert(screenscraper_lookup(&example, second, &image, active, NULL) == SS_UNAVAILABLE);
-    assert(screenscraper_lookup(&example, 45 * second, &image, active, NULL) == SS_UNAVAILABLE);
+    mock_time_us = second;
+    assert(screenscraper_lookup(&example, &image, active, NULL) == SS_UNAVAILABLE);
+    mock_time_us = 47 * second;
+    assert(screenscraper_lookup(&example, &image, active, NULL) == SS_UNAVAILABLE);
     assert(requests == 4);
     assert(!strcmp(screenscraper_status(), "rate limited"));
-    assert(screenscraper_lookup(&example, 46 * second, &image, active, NULL) == SS_MISS);
+    mock_time_us = 48 * second;
+    assert(screenscraper_lookup(&example, &image, active, NULL) == SS_MISS);
     assert(!strcmp(screenscraper_status(), "no unique match"));
     game_t wofj = {.system = "arcade",
                    .title = "Tenchi wo Kurau II Sekiheki no Tatakai (Japan 921031)"};
     image_bytes = read_file("input.png", &image_len);
-    assert(screenscraper_lookup(&wofj, 47 * second, &image, active, NULL) == SS_FOUND);
+    mock_time_us = 49 * second;
+    assert(screenscraper_lookup(&wofj, &image, active, NULL) == SS_FOUND);
     assert(image.game_id == 44111 && !strcmp(image.media, "wheel(jp)"));
     free(image.data);
     char query[128];
@@ -175,9 +181,11 @@ static void simulate_artwork(void)
     ss_search_title("Game (Japan 921031)", 3, query, sizeof(query));
     assert(!strcmp(query, "Game (Japan 921031)"));
 
-    assert(screenscraper_lookup(&example, 48 * second, &image, active, NULL) == SS_UNAVAILABLE);
+    mock_time_us = 50 * second;
+    assert(screenscraper_lookup(&example, &image, active, NULL) == SS_UNAVAILABLE);
     assert(!strcmp(screenscraper_status(), "login rejected"));
-    assert(screenscraper_lookup(&example, 120 * second, &image, active, NULL) == SS_UNAVAILABLE);
+    mock_time_us = 120 * second;
+    assert(screenscraper_lookup(&example, &image, active, NULL) == SS_UNAVAILABLE);
     assert(requests == 8);
 }
 
@@ -224,6 +232,9 @@ int main(int argc, char **argv)
         if (!parsed) return 2;
     } else if (strcmp(argv[1], "ssh") == 0) {
         check_ssh(argv[2], argv[3], &game);
+    } else if (strcmp(argv[1], "http") == 0) {
+        check_http();
+        return 0;
     } else if (strcmp(argv[1], "artwork") == 0) {
         simulate_artwork();
         return 0;
