@@ -3,7 +3,7 @@ idf_component_register(
          panel.c panel_protocol.c screenscraper.c screenscraper_parse.c
     INCLUDE_DIRS "."
     PRIV_REQUIRES bt esp_driver_gpio esp_driver_spi esp_driver_sdspi
-                  esp_driver_usb_serial_jtag esp_event esp_http_client esp_netif
+                  esp_driver_usb_serial_jtag esp_app_format esp_event esp_http_client esp_netif
                   esp_psram esp_timer esp_wifi fatfs json mbedtls nvs_flash sdmmc spi_flash)
 
 # Embed the fixed read-only command directly from the Linux source.

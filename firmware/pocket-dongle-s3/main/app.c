@@ -13,6 +13,7 @@
 #include <time.h>
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
+#include "esp_app_desc.h"
 #include "esp_chip_info.h"
 #include "esp_check.h"
 #include "esp_flash.h"
@@ -40,6 +41,7 @@ static const char *TAG = "openmarquee";
 static bool diagnostic, lcd_ok, sd_ok, usb_ok, usb_driver;
 static _Atomic int wifi_state, scan_result = SCAN_RUNNING, source_state, panel_state, art_state;
 static _Atomic int wifi_reason;
+static _Atomic bool decode_failed;
 static _Atomic unsigned active_generation;
 static TaskHandle_t panel_worker;
 static QueueHandle_t art_jobs;
@@ -208,12 +210,13 @@ static void artwork_task(void *unused)
     for (;;) {
         if (xQueueReceive(art_jobs, &job, pdMS_TO_TICKS(1000)) == pdTRUE) {
             if (!still_current(&job)) continue;
+            decode_failed = false;
             if (sd_ok && artwork_read(frame, &job.game)) {
                 publish_frame(&job, frame, ART_CACHE);
                 retry_at = INT64_MAX;
                 continue;
             }
-            if (artwork_title(frame, job.game.title)) publish_frame(&job, frame, ART_TITLE);
+            if (artwork_title(frame, &job.game)) publish_frame(&job, frame, ART_TITLE);
             retry_at = 0;
         }
         int64_t now = esp_timer_get_time();
@@ -221,6 +224,7 @@ static void artwork_task(void *unused)
             !*device_config->ss_devid || time(NULL) < 1704067200) continue;
 
         ss_image_t image;
+        decode_failed = false;
         ss_status_t result = screenscraper_lookup(&job.game, now, &image, still_current, &job);
         if (result == SS_FOUND) {
             if (!still_current(&job)) {
@@ -233,11 +237,13 @@ static void artwork_task(void *unused)
                     ESP_LOGW(TAG, "Could not save the artwork and attribution to microSD");
                 retry_at = INT64_MAX;
             } else {
+                decode_failed = true;
                 ESP_LOGW(TAG, "Could not decode ScreenScraper artwork");
                 retry_at = now + SECONDS(600);
             }
             free(image.data);
         } else {
+            printf("ScreenScraper %s\n", screenscraper_status());
             retry_at = now + SECONDS(result == SS_MISS ? 600 : 30);
         }
     }
@@ -378,13 +384,27 @@ static void serial_status(void)
     esp_chip_info(&chip);
     uint32_t flash_size = 0;
     esp_flash_get_physical_size(NULL, &flash_size);
+    printf("OpenMarquee firmware %s.\n", esp_app_get_description()->version);
     printf("Pocket-Dongle-S3. Chip revision %u. Flash %lu MiB. PSRAM %u MiB. Mode %s.\n",
            chip.revision, (unsigned long)(flash_size / (1024 * 1024)),
            (unsigned)(esp_psram_get_size() / (1024 * 1024)),
            diagnostic ? "diagnostics" : "standalone");
     board_report();
-    printf("LCD %s. SD %s. USB PASS. %s. BLE scan count %d.\n",
-           lcd_ok ? "draw PASS" : "FAIL", sd_ok ? "PASS" : "FAIL", wifi_label(), scan_result);
+    printf("LCD %s. SD %s. USB PASS. %s.\n",
+           lcd_ok ? "draw PASS" : "FAIL", sd_ok ? "PASS" : "FAIL", wifi_label());
+    if (diagnostic) {
+        printf("BLE scan count %d.\n", scan_result);
+    } else {
+        const char *status = screenscraper_status();
+        if (art_state == ART_CACHE) status = "SD cache";
+        else if (art_state == ART_LIVE) status = "artwork rendered";
+        else if (!*device_config->ss_devid) status = "credentials missing";
+        else if (wifi_state != WIFI_ONLINE) status = "waiting for Wi-Fi";
+        else if (time(NULL) < 1704067200) status = "waiting for clock sync (NTP)";
+        else if (source_state != SOURCE_GAME) status = "waiting for game";
+        else if (decode_failed) status = "image decode failed";
+        printf("ScreenScraper: %s.\n", status);
+    }
     if ((wifi_state == WIFI_RETRY || wifi_state == WIFI_JOINING) && wifi_reason)
         printf("Last Wi-Fi disconnect reason %d.\n", wifi_reason);
 }

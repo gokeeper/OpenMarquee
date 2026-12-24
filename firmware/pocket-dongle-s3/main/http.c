@@ -49,20 +49,34 @@ http_result_t http_get(const char *url, size_t limit, bool tls, int timeout_ms)
     result.retry_after = headers.retry_after;
     if (result.status != 200 || headers.unsupported_encoding || length > (int64_t)limit) goto done;
 
-    size_t capacity = length > 0 ? (size_t)length : limit;
+    // Chunked ScreenScraper results have no Content-Length. Avoid reserving
+    // the entire 6 MiB search limit alongside TLS, Wi-Fi, BLE and SSH.
+    size_t capacity = length > 0 ? (size_t)length : (limit < 65536 ? limit : 65536);
     result.data = heap_caps_malloc(capacity + 1, MALLOC_CAP_SPIRAM);
     if (!result.data) goto done;
     // fetch_headers can already have parsed the complete body. Drain its cached bytes too.
-    size_t read_limit = length > 0 ? capacity : capacity + 1;
-    while (result.length < read_limit) {
+    while (true) {
+        if (result.length == capacity) {
+            if (length > 0 || esp_http_client_is_complete_data_received(client)) break;
+            if (capacity < limit) {
+                size_t larger = capacity > limit / 2 ? limit : capacity * 2;
+                uint8_t *grown = heap_caps_realloc(result.data, larger + 1, MALLOC_CAP_SPIRAM);
+                if (!grown) break;
+                result.data = grown;
+                capacity = larger;
+            }
+        }
         int64_t remaining = deadline - esp_timer_get_time();
         if (remaining <= 0) break;
         esp_http_client_set_timeout_ms(client, (remaining + 999) / 1000);
-        size_t chunk = read_limit - result.length;
+        // At the cap, allow one extra byte to detect overflow or consume
+        // the terminating chunk. Never write more than capacity + 1 bytes.
+        size_t chunk = result.length == capacity ? 1 : capacity - result.length;
         if (chunk > 1024) chunk = 1024;
         int count = esp_http_client_read(client, (char *)result.data + result.length, chunk);
         if (count <= 0) break;
         result.length += count;
+        if (result.length > capacity) break;
     }
     if (result.length <= capacity && (length <= 0 || result.length == capacity) &&
         esp_http_client_is_complete_data_received(client)) {

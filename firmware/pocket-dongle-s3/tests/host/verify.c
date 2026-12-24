@@ -95,6 +95,10 @@ http_result_t http_get(const char *url, size_t limit, bool tls, int timeout_ms)
         const char mock[] = "{\"response\":{\"jeux\":[]}}";
         return (http_result_t){(uint8_t *)strdup(mock), sizeof(mock) - 1, 200, 0};
     }
+    case 6: {
+        const char mock[] = "Erreur de login";
+        return (http_result_t){(uint8_t *)strdup(mock), sizeof(mock) - 1, 200, 0};
+    }
     default:
         assert(!"Unexpected ScreenScraper request");
         return (http_result_t){0};
@@ -118,14 +122,26 @@ static void simulate_artwork(void)
     assert(artwork_store(&frame, &example, &image));
     save_file("rendered.png", &frame);
     free(image.data);
-    assert(artwork_title(&frame, example.title));
+    assert(artwork_title(&frame, &example));
     save_file("title.png", &frame);
+    game_t title = {.system = "arcade", .title = "Galaga (Midway, Set 1)"};
+    assert(artwork_title(&frame, &title));
+    frame_t cleaned;
+    strcpy(title.title, "Galaga");
+    assert(artwork_title(&cleaned, &title));
+    assert(frame.length == cleaned.length && !memcmp(frame.png, cleaned.png, frame.length));
 
     const int64_t second = 1000000;
     assert(screenscraper_lookup(&example, second, &image, active, NULL) == SS_UNAVAILABLE);
     assert(screenscraper_lookup(&example, 45 * second, &image, active, NULL) == SS_UNAVAILABLE);
     assert(requests == 4);
+    assert(!strcmp(screenscraper_status(), "rate limited"));
     assert(screenscraper_lookup(&example, 46 * second, &image, active, NULL) == SS_MISS);
+    assert(!strcmp(screenscraper_status(), "no unique match"));
+    assert(screenscraper_lookup(&example, 47 * second, &image, active, NULL) == SS_UNAVAILABLE);
+    assert(!strcmp(screenscraper_status(), "login rejected"));
+    assert(screenscraper_lookup(&example, 120 * second, &image, active, NULL) == SS_UNAVAILABLE);
+    assert(requests == 6);
 }
 
 static void check_ssh(const char *prior, const char *current, game_t *game)

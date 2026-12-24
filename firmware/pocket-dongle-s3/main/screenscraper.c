@@ -3,6 +3,7 @@
 #include "config.h"
 #include "http.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +18,13 @@ static unsigned request_count, request_head;
 static int64_t blocked_until;
 static int per_minute = REQUEST_BUDGET;
 static int daily_remaining = -1, misses_remaining = -1;
+// Only publish fixed messages. API URLs and response bodies can contain credentials.
+static _Atomic(const char *) last_status = "no lookup yet";
+
+const char *screenscraper_status(void)
+{
+    return last_status;
+}
 
 static bool reserve(int64_t now, bool metadata)
 {
@@ -59,6 +67,7 @@ static http_result_t request(const char *endpoint, int system, const char *key, 
 {
     bool metadata = media_game == 0;
     if (!reserve(now, metadata)) return (http_result_t){0};
+    last_status = metadata ? "searching" : "downloading artwork";
     const char *const names[] = {"devid", "devpassword", "ssid", "sspassword", key};
     const char *const values[] = {device_config->ss_devid, device_config->ss_devpassword,
                                   device_config->ss_user, device_config->ss_password, value};
@@ -66,7 +75,10 @@ static http_result_t request(const char *endpoint, int system, const char *key, 
     for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i)
         capacity += strlen(names[i]) + 2 + 3 * strlen(values[i]);
     char *url = malloc(capacity);
-    if (!url) return (http_result_t){0};
+    if (!url) {
+        last_status = "out of memory";
+        return (http_result_t){0};
+    }
     char *end = url + sprintf(url, API_ROOT "%s?softname=OpenMarquee&systemeid=%d", endpoint, system);
     if (metadata) end += sprintf(end, "&output=json");
     else end += sprintf(end, "&jeuid=%d&maxwidth=512&maxheight=256&outputformat=png", media_game);
@@ -80,26 +92,41 @@ static http_result_t request(const char *endpoint, int system, const char *key, 
                                      metadata ? 18000 : 6000);
     free(url);
 
+    printf("ScreenScraper %s HTTP %d, %zu bytes\n", metadata ? "search" : "image",
+           response.status, response.length);
     switch (response.status) {
     case 200:
-        if (!response.data) blocked_until = now + 60 * SECOND_US;
+        if (!response.data) {
+            last_status = "incomplete or oversized response";
+            blocked_until = now + 60 * SECOND_US;
+        } else if (strncasecmp((const char *)response.data, "Erreur de login", 15) == 0) {
+            last_status = "login rejected";
+            blocked_until = INT64_MAX;
+            free(response.data);
+            response.data = NULL;
+        }
         break;
     case 404:
+        last_status = metadata ? "game not found" : "image not found";
         if (metadata && misses_remaining > 0) --misses_remaining;
         break;
     case 403:
     case 426:
+        last_status = "access rejected";
         blocked_until = INT64_MAX;
         break;
     case 429:
+        last_status = "rate limited";
         blocked_until = now + (response.retry_after ? response.retry_after : 60) * SECOND_US;
         break;
     case 430:
     case 431:
+        last_status = "daily quota reached";
         blocked_until = now + 86400 * SECOND_US;
         daily_remaining = misses_remaining = -1;
         break;
     default:
+        last_status = response.status ? "HTTP error" : "connection or timeout error";
         blocked_until = now + 60 * SECOND_US;
         break;
     }
@@ -111,24 +138,25 @@ ss_status_t screenscraper_lookup(const game_t *game, int64_t now, ss_image_t *im
 {
     *image = (ss_image_t){0};
     int system = ss_system_id(game->system);
-    if (!system || !*device_config->ss_devid || !*device_config->ss_devpassword) return SS_UNAVAILABLE;
+    if (!system || !*device_config->ss_devid || !*device_config->ss_devpassword) {
+        last_status = system ? "credentials missing" : "unsupported system";
+        return SS_UNAVAILABLE;
+    }
 
     char query[sizeof(game->title)];
     ss_search_title(game->title, system, query, sizeof(query));
     http_result_t response = request("jeuRecherche.php", system, "recherche", query, 0, now);
     if (!response.data) return response.status == 404 ? SS_MISS : SS_UNAVAILABLE;
-    if (strncasecmp((const char *)response.data, "Erreur de login", 15) == 0) {
-        blocked_until = INT64_MAX;
-        free(response.data);
-        return SS_UNAVAILABLE;
-    }
     ss_match_t match = ss_metadata((const char *)response.data, response.length, game->title, query,
                                   system);
     free(response.data);
     if (match.per_minute > 0 && match.per_minute < REQUEST_BUDGET) per_minute = match.per_minute;
     if (match.daily_remaining >= 0) daily_remaining = match.daily_remaining;
     if (match.misses_remaining >= 0) misses_remaining = match.misses_remaining;
-    if (match.game_id <= 0) return match.game_id == 0 ? SS_MISS : SS_UNAVAILABLE;
+    if (match.game_id <= 0) {
+        last_status = match.game_id == 0 ? "no unique match" : "invalid metadata";
+        return match.game_id == 0 ? SS_MISS : SS_UNAVAILABLE;
+    }
     for (size_t i = 0; i < SS_MEDIA_COUNT; ++i) {
         if (!(match.media & (1u << i))) continue;
         if (!current(context)) return SS_UNAVAILABLE;
@@ -141,7 +169,9 @@ ss_status_t screenscraper_lookup(const game_t *game, int64_t now, ss_image_t *im
             continue;
         }
         *image = (ss_image_t){response.data, response.length, match.game_id, media};
+        last_status = "image downloaded";
         return SS_FOUND;
     }
+    last_status = "no matching artwork";
     return SS_MISS;
 }

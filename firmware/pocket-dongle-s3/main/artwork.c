@@ -1,6 +1,7 @@
 #include "artwork.h"
 #include "board.h"
 #include "font.h"
+#include "screenscraper_parse.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -104,8 +105,10 @@ static void text_pixel(void *target, int x, int y, uint16_t gray)
     memset(pixel, gray, 3);
 }
 
-bool artwork_title(frame_t *frame, const char *title)
+bool artwork_title(frame_t *frame, const game_t *game)
 {
+    char title[sizeof(game->title)];
+    ss_search_title(game->title, ss_system_id(game->system), title, sizeof(title));
     uint8_t *rgb = heap_caps_calloc(1, RGB_SIZE, MALLOC_CAP_SPIRAM);
     if (!rgb) return false;
     char first[22], second[22];

@@ -20,6 +20,15 @@ python -m esptool --chip esp32s3 --port /dev/ttyACM0 --baud 115200 write_flash 0
 
 Use `pocket-dongle-s3-gnpe-full.bin` in the flash command if you have the alternate GNPE LCD build. Both builds use the same initial SD map.
 
+### Update an existing OpenMarquee installation
+
+Close the serial monitor first. Both OpenMarquee N16R8 builds use the factory app partition at **0x10000** and store settings below it. To preserve Wi-Fi, SSH, panel and ScreenScraper settings, write only the application binary at that offset. Use the matching LCD profile. Do not erase the flash or use a merged `*-full.bin` for this procedure.
+
+```sh
+esptool --chip esp32s3 --port /dev/ttyACM0 --baud 115200 write_flash 0x10000 build/openmarquee-pocket-dongle-s3.bin
+esptool --chip esp32s3 --port /dev/ttyACM0 --baud 115200 verify_flash 0x10000 build/openmarquee-pocket-dongle-s3.bin
+```
+
 Replace `/dev/ttyACM0` with the dongle’s USB serial port. If it fails to enumerate, hold BOOT while plugging in or resetting the dongle. Open the monitor at 115200 and send each command followed by Enter.
 
 ## Board bring-up checklist
@@ -81,6 +90,8 @@ reboot
 ```
 
 Use the standard developer password in `ss_devpassword`. Optionally include `ss_user` and `ss_password` together. Live artwork needs a working network connection and clock sync for HTTPS. The device matches catalog titles within Arcade, NES or SNES and removes recognized region, revision, and arcade set tags from the search term. It requests the matched system’s advertised wheel or marquee at up to 512×256, trims transparent borders, and fits the PNG or baseline JPEG onto a black 128×32 frame. It saves the PNG with JSON attribution and a checksum under `/openmarquee` on microSD. The cache is checked first on later launches and after a reboot. While artwork is unavailable the panel displays the title using the firmware’s compact ASCII font. [ScreenScraper Web API](https://www.screenscraper.fr/webapi2.php)
+
+If the panel stays on title text, send `status` over USB. In standalone mode the ScreenScraper line reports missing credentials, clock sync, search and download progress, or the last lookup result. Search and image logs include HTTP status and byte count. HTTP 0 means the client did not receive a usable HTTP status. A valid clock is required before the first request. A rejected login needs corrected settings and a reboot. Keep credentials and API URLs private.
 
 ## Standalone bench checks
 
