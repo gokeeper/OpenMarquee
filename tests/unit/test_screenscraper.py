@@ -357,3 +357,66 @@ def test_arcade_marquee_then_wide_then_regional_logo(
         assert requested == attempts
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [
+        ("exact", ["sf2ce.zip", "marquee"]),
+        ("alias", ["sf2ce.zip", "Example", "marquee"]),
+        ("missing", ["sf2ce.zip", "Example", "marquee"]),
+        ("no_media", ["sf2ce.zip", "Example", "marquee"]),
+        ("wrong_system", ["sf2ce.zip", "Example", "marquee"]),
+        ("unavailable", ["sf2ce.zip"]),
+        ("explicit", ["id", "marquee"]),
+        ("unsafe", ["Example", "marquee"]),
+    ],
+)
+def test_arcade_set_lookup_and_fallback(scenario: str, expected: list[str]) -> None:
+    rom = "../sf2ce.zip" if scenario == "unsafe" else "SF2CE.zip"
+    game = GameIdentity("mister", "arcade", "Example", rom_name=rom, mra_name="Example.mra")
+    requests = []
+    image = BytesIO()
+    Image.new("RGB", (16, 4), "blue").save(image, "PNG")
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        if request.url.path.endswith("jeuInfos.php"):
+            if "gameid" in params:
+                assert params["gameid"] == "123" and "romnom" not in params
+                requests.append("id")
+                return response({"jeu": entry(123, system_id=6)})
+            assert params["systemeid"] == "75" and params["romtype"] == "rom"
+            requests.append(params["romnom"])
+            if scenario == "missing":
+                return httpx.Response(404)
+            if scenario == "unavailable":
+                return httpx.Response(429)
+            record = entry(37377, system_id=3 if scenario == "wrong_system" else 6, title="Other")
+            record["rom"] = {"romfilename": "other.zip" if scenario == "alias" else "SF2CE.ZIP"}
+            record["roms"] = [{"romfilename": "sf2ce.zip"}]
+            if scenario == "no_media":
+                record["medias"] = [{"type": "video"}]
+            return response({"jeu": record})
+        if request.url.path.endswith("jeuRecherche.php"):
+            requests.append(params["recherche"])
+            return response({"jeux": [entry(123, system_id=6)]})
+        assert request.url.path.endswith("mediaJeu.php")
+        assert params["jeuid"] == ("37377" if scenario == "exact" else "123")
+        assert params["systemeid"] == "6"
+        requests.append(params["media"])
+        return httpx.Response(200, stream=httpx.ByteStream(image.getvalue()))
+
+    async def scenario_test() -> None:
+        game_id = 123 if scenario == "explicit" else None
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            provider = ScreenScraper(client, AUTH)
+            if scenario == "unavailable":
+                with pytest.raises(LookupUnavailable, match="rate_limit"):
+                    await provider.lookup(game, game_id, PREFS, ("marquee", "wheel"))
+            else:
+                asset = await provider.lookup(game, game_id, PREFS, ("marquee", "wheel"))
+                assert asset and asset.data == image.getvalue()
+        assert requests == expected
+
+    asyncio.run(scenario_test())

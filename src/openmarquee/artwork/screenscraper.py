@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import httpx
 
 from ..image_io import MAX_IMAGE_BYTES, ImageInputError, decode_artwork
-from ..models import GameIdentity
+from ..models import GameIdentity, mame_filename
 from .base import ArtworkResult
 
 API_ROOT = "https://api.screenscraper.fr/api2/"
@@ -25,6 +25,7 @@ ARCADE_SYSTEMS = frozenset(
 )
 MAX_JSON_BYTES = 12 * 1024 * 1024
 METADATA_TIMEOUT = 18.0
+ROM_TIMEOUT = 35.0
 MEDIA_TIMEOUT = 6.0
 MEDIA_SIZE: dict[str, int | str] = {"maxwidth": 512, "maxheight": 256, "outputformat": "png"}
 LOOKUP_TIMEOUT = 25.0
@@ -103,6 +104,13 @@ def catalog_title(game: GameIdentity) -> str:
         else:
             break
     return title
+
+
+def arcade_rom(game: GameIdentity) -> str | None:
+    name = game.rom_name or ""
+    if game.system == "arcade" and name.lower().endswith(".zip"):
+        return mame_filename(name[:-4])
+    return None
 
 
 def _search_term(query: str, system_id: int) -> str:
@@ -287,6 +295,8 @@ class ScreenScraper:
         metadata = limit == MAX_JSON_BYTES
         self._reserve_request(metadata=metadata)
         timeout = METADATA_TIMEOUT if metadata else MEDIA_TIMEOUT
+        if "romnom" in fields:
+            timeout = ROM_TIMEOUT
         try:
             async with (
                 asyncio.timeout(timeout),
@@ -334,27 +344,10 @@ class ScreenScraper:
             self._blocked_until = monotonic() + 30
             raise LookupUnavailable("connection_error") from error
 
-    async def _metadata(
-        self,
-        game: GameIdentity,
-        system_id: int,
-        game_id: int | None,
+    async def _response(
+        self, endpoint: str, fields: dict[str, str | int]
     ) -> dict[str, object] | None:
-        query = catalog_title(game)
-        if game_id is None:
-            data = await self._request(
-                "jeuRecherche.php",
-                {
-                    "output": "json",
-                    "systemeid": system_id,
-                    "recherche": _search_term(query, system_id),
-                },
-                MAX_JSON_BYTES,
-            )
-        else:
-            data = await self._request(
-                "jeuInfos.php", {"output": "json", "gameid": game_id}, MAX_JSON_BYTES
-            )
+        data = await self._request(endpoint, {"output": "json", **fields}, MAX_JSON_BYTES)
         if data is None:
             return None
         if data.lstrip().lower().startswith(b"erreur de login"):
@@ -366,12 +359,56 @@ class ScreenScraper:
             raise LookupUnavailable("invalid_response") from error
         response = _object(payload.get("response"))
         self._observe_quota(response.get("ssuser"))
-        if game_id is None:
-            return _match_game(response.get("jeux"), game.title, query, system_id)
-        result = _object(response.get("jeu"))
-        if _required_id(result.get("id")) != game_id:
-            raise LookupUnavailable("invalid_response")
-        return result
+        return response
+
+    async def _metadata(
+        self,
+        game: GameIdentity,
+        system_id: int,
+        game_id: int | None,
+        regions: tuple[str, ...],
+        priority: tuple[str, ...],
+    ) -> dict[str, object] | None:
+        if game_id is not None:
+            response = await self._response("jeuInfos.php", {"gameid": game_id})
+            if response is None:
+                return None
+            result = _object(response.get("jeu"))
+            if _required_id(result.get("id")) != game_id:
+                raise LookupUnavailable("invalid_response")
+            return result
+
+        if filename := arcade_rom(game):
+            response = await self._response(
+                "jeuInfos.php", {"systemeid": system_id, "romtype": "rom", "romnom": filename}
+            )
+            candidate = response.get("jeu") if response else None
+            result = candidate if isinstance(candidate, dict) else {}
+            # Only the selected ROM identifies the match. The full roms array
+            # can list hundreds of clones from other regions and revisions.
+            rom = result.get("rom")
+            found = rom.get("romfilename") if isinstance(rom, dict) else None
+            system = result.get("systeme")
+            assigned = _number(system.get("id")) if isinstance(system, dict) else None
+            if (
+                isinstance(found, str)
+                and found.lower() == filename
+                and assigned is not None
+                and assigned in ARCADE_SYSTEMS
+                and _number(result.get("id"))
+                and _media(result.get("medias") or [], regions, priority)
+            ):
+                return result
+            log.info("screenscraper_set_unmatched")
+
+        query = catalog_title(game)
+        response = await self._response(
+            "jeuRecherche.php",
+            {"systemeid": system_id, "recherche": _search_term(query, system_id)},
+        )
+        if response is None:
+            return None
+        return _match_game(response.get("jeux"), game.title, query, system_id)
 
     async def lookup(
         self,
@@ -384,7 +421,7 @@ class ScreenScraper:
         if system_id is None:
             return None
         async with self._lock:
-            details = await self._metadata(game, system_id, game_id)
+            details = await self._metadata(game, system_id, game_id, regions, priority)
             if details is None:
                 return None
             found_id = _required_id(details.get("id"))

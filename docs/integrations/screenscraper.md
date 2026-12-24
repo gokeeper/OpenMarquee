@@ -27,6 +27,12 @@ Arcade games prefer cabinet marquees. If a marquee is missing or cannot be decod
 
 On Linux, `media_priority` determines which media types are enabled. Arcade games move `marquee` to the front when it is enabled. Set `arcade_media_priority` to choose a separate list and order for arcade games. With the default settings, old arcade logos are still available offline while the next online lookup checks for a better match. Local overrides always win.
 
+On an arcade cache miss, OpenMarquee uses the MAME set name from the running MiSTer when available. For example, `sf2ceec` becomes `sf2ceec.zip`. Manual Linux events can supply `rom_name` with the ZIP extension. An explicit ScreenScraper game ID on Linux takes precedence. Local files and the positive cache still use the MRA filename for MiSTer variants.
+
+The set lookup sends `romnom`, `romtype=rom` and `systemeid=75` to `jeuInfos.php`. It accepts a match only when the selected `jeu.rom.romfilename` matches the requested basename case-insensitively, the system belongs to the arcade catalog, and usable media are advertised. The list of related ROMs can include many other sets. A missing set, mismatched record or lack of supported media leads to title search. Authentication errors, service failures and rate limits stop the lookup. No ROM data or file paths are uploaded.
+
+The [ScreenScraper Web API documentation](https://www.screenscraper.fr/webapi2.php) describes a checksum and file size requirement unless an exception applies. Filename-only requests worked with the developer credentials used for testing. Check that your developer account permits filename-only lookup before deployment.
+
 Arcade searches use ScreenScraper’s MAME catalog (75), including its Arcade subsystems. A matched record’s own system ID is used to download media. NES and SNES searches require the matching console ID. The Arcade system list comes from the ScreenScraper system catalog and excludes its non-game system.
 
 On Linux and the Pocket-Dongle-S3, arcade titles can include a regional release date such as `(Japan 921031)`. OpenMarquee removes that suffix before matching. An MRA filename can also omit the colon before a subtitle. For example, the `wofj` set searches for `Tenchi wo Kurau II` and requires the full subtitle `Sekiheki no Tatakai` to match the Japanese name on the [Warriors of Fate record](https://www.screenscraper.fr/gameinfos.php?gameid=44111). A different subtitle or a tie between records leaves the title fallback in place.

@@ -68,9 +68,10 @@ static http_result_t request(const char *endpoint, int system, const char *key, 
                              int media_game)
 {
     bool metadata = media_game == 0;
+    bool rom = !strcmp(key, "romnom");
     int64_t start = esp_timer_get_time();
     if (!reserve(start, metadata)) return (http_result_t){0};
-    last_status = metadata ? "searching" : "downloading artwork";
+    last_status = rom ? "checking arcade set" : metadata ? "searching" : "downloading artwork";
     const char *const names[] = {"devid", "devpassword", "ssid", "sspassword", key};
     const char *const values[] = {device_config->ss_devid, device_config->ss_devpassword,
                                   device_config->ss_user, device_config->ss_password, value};
@@ -83,7 +84,8 @@ static http_result_t request(const char *endpoint, int system, const char *key, 
         return (http_result_t){0};
     }
     char *end = url + sprintf(url, API_ROOT "%s?softname=OpenMarquee&systemeid=%d", endpoint, system);
-    if (metadata) end += sprintf(end, "&output=json");
+    if (rom) end += sprintf(end, "&output=json&romtype=rom");
+    else if (metadata) end += sprintf(end, "&output=json");
     else end += sprintf(end, "&jeuid=%d&maxwidth=512&maxheight=256&outputformat=png", media_game);
     for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i) {
         if (!*values[i]) continue;
@@ -93,11 +95,11 @@ static http_result_t request(const char *endpoint, int system, const char *key, 
 
     // The image budget includes DNS, TLS and the entire PNG over shared Wi-Fi/BLE.
     http_result_t response = http_get(url, metadata ? MAX_METADATA : MAX_MEDIA, true,
-                                     metadata ? 18000 : 30000);
+                                     rom ? 35000 : metadata ? 18000 : 30000);
     free(url);
 
     int64_t now = esp_timer_get_time();
-    printf("ScreenScraper %s HTTP %d, %zu bytes in %ld ms\n", metadata ? "search" : "image",
+    printf("ScreenScraper %s HTTP %d, %zu bytes in %ld ms\n", rom ? "set" : metadata ? "search" : "image",
            response.status, response.length, (long)((now - start) / 1000));
     switch (response.status) {
     case 200:
@@ -138,6 +140,13 @@ static http_result_t request(const char *endpoint, int system, const char *key, 
     return response;
 }
 
+static void observe_quota(ss_match_t match)
+{
+    if (match.per_minute > 0 && match.per_minute < REQUEST_BUDGET) per_minute = match.per_minute;
+    if (match.daily_remaining >= 0) daily_remaining = match.daily_remaining;
+    if (match.misses_remaining >= 0) misses_remaining = match.misses_remaining;
+}
+
 ss_status_t screenscraper_lookup(const game_t *game, frame_t *frame, artwork_info_t *info,
                                 bool (*current)(void *), void *context)
 {
@@ -148,19 +157,32 @@ ss_status_t screenscraper_lookup(const game_t *game, frame_t *frame, artwork_inf
         return SS_UNAVAILABLE;
     }
 
-    char query[sizeof(game->title) + 2];
-    ss_search_title(game->title, system, query, sizeof(query));
-    ss_prepare_search(query, sizeof(query), system);
-    http_result_t response = request("jeuRecherche.php", system, "recherche", query, 0);
-    if (!response.data) return response.status == 404 ? SS_MISS : SS_UNAVAILABLE;
-    // Always rank against the complete cleaned title, never a search prefix.
-    ss_search_title(game->title, system, query, sizeof(query));
-    ss_match_t match = ss_metadata((const char *)response.data, response.length, game->title, query,
-                                  system);
-    free(response.data);
-    if (match.per_minute > 0 && match.per_minute < REQUEST_BUDGET) per_minute = match.per_minute;
-    if (match.daily_remaining >= 0) daily_remaining = match.daily_remaining;
-    if (match.misses_remaining >= 0) misses_remaining = match.misses_remaining;
+    bool arcade = system == 75;
+    ss_match_t match = {0};
+    if (arcade && *game->arcade_rom) {
+        http_result_t rom = request("jeuInfos.php", system, "romnom", game->arcade_rom, 0);
+        if (rom.data) {
+            match = ss_rom_metadata((const char *)rom.data, rom.length, game->arcade_rom);
+            free(rom.data);
+            observe_quota(match);
+        } else if (rom.status != 404) {
+            return SS_UNAVAILABLE;
+        }
+        if (!current(context)) return SS_UNAVAILABLE;
+        if (!match.game_id) puts("ScreenScraper set unmatched, trying title");
+    }
+    if (!match.game_id) {
+        char query[sizeof(game->title) + 2];
+        ss_search_title(game->title, system, query, sizeof(query));
+        ss_prepare_search(query, sizeof(query), system);
+        http_result_t search = request("jeuRecherche.php", system, "recherche", query, 0);
+        if (!search.data) return search.status == 404 ? SS_MISS : SS_UNAVAILABLE;
+        // Always rank against the complete cleaned title, never a search prefix.
+        ss_search_title(game->title, system, query, sizeof(query));
+        match = ss_metadata((const char *)search.data, search.length, game->title, query, system);
+        free(search.data);
+        observe_quota(match);
+    }
     if (match.game_id <= 0) {
         last_status = match.game_id == 0 ? "no unique match" : "invalid metadata";
         return match.game_id == 0 ? SS_MISS : SS_UNAVAILABLE;
@@ -168,7 +190,7 @@ ss_status_t screenscraper_lookup(const game_t *game, frame_t *frame, artwork_inf
     static const unsigned arcade_order[SS_MEDIA_COUNT] = {
         SS_MARQUEE, SS_WHEEL_JP, SS_WHEEL_US, SS_WHEEL_WOR,
     };
-    bool arcade = system == 75;
+    http_result_t response;
     bool invalid = false;
     for (size_t pos = 0; pos < SS_MEDIA_COUNT; ++pos) {
         unsigned i = arcade ? arcade_order[pos] : pos;

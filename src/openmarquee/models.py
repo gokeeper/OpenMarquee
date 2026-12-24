@@ -22,6 +22,15 @@ GameState = Literal["playing", "idle", "unknown"]
 IdlePolicy = Literal["hold", "blank"]
 
 
+def mame_filename(set_name: str) -> str | None:
+    """Turn an arcade set identifier into a ZIP basename, never a path."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", set_name):
+        return None
+    if set_name.lower() in {"menu", "arcade", "unknown"}:
+        return None
+    return set_name.lower() + ".zip"
+
+
 def _normalized_name(value: str) -> str:
     return unicodedata.normalize("NFC", value.casefold())
 

@@ -11,6 +11,7 @@ typedef struct {
     char system[65];
     char title[1025];
     char filename[1025];
+    char arcade_rom[69]; // Up to 64 set name characters plus ".zip".
 } game_t;
 
 enum { MISTER_FIELDS = 6, MISTER_MAX_FIELD = 2048, MISTER_MAX_WIRE = MISTER_FIELDS * (MISTER_MAX_FIELD + 82) };

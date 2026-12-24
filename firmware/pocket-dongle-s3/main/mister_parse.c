@@ -115,6 +115,20 @@ static bool game_set(game_t *game, const char *system, filename_t title, filenam
     return true;
 }
 
+static void set_arcade_rom(game_t *game, const char *name)
+{
+    size_t length = strlen(name);
+    if (!length || length + sizeof(".zip") > sizeof(game->arcade_rom) ||
+        !strcasecmp(name, "menu") || !strcasecmp(name, "arcade") || !strcasecmp(name, "unknown"))
+        return;
+    for (size_t i = 0; i < length; ++i) {
+        unsigned char c = name[i];
+        if (c >= 128 || (!isalnum(c) && !(i && (c == '_' || c == '-')))) return;
+    }
+    for (size_t i = 0; i < length; ++i) game->arcade_rom[i] = tolower((unsigned char)name[i]);
+    memcpy(game->arcade_rom + length, ".zip", sizeof(".zip"));
+}
+
 static bool monitor_game(cJSON *snapshot, game_t *game)
 {
     const cJSON *seq = cJSON_GetObjectItemCaseSensitive(snapshot, "seq");
@@ -142,7 +156,11 @@ static bool monitor_game(cJSON *snapshot, game_t *game)
         system_key(*system_name ? system_name : core_name, key);
     }
     filename_t name = basename_of(path ? path->valuestring : "");
-    if (cJSON_IsTrue(arcade) && !has_suffix(name, ".mra")) name.size = 0;
+    if (cJSON_IsTrue(arcade)) {
+        if (!has_suffix(name, ".mra")) name.size = 0;
+        const cJSON *raw = cJSON_GetObjectItemCaseSensitive(snapshot, "core_raw");
+        if (name.size && cJSON_IsString(raw)) set_arcade_rom(game, trim(raw->valuestring));
+    }
     return game_set(game, key, (filename_t){game_title, strlen(game_title)}, name);
 }
 
@@ -201,10 +219,11 @@ bool ssh_parse(const char *wire, size_t length, mister_snapshot_t *snapshot)
     return length == 0;
 }
 
-static bool matching_serial(const state_file_t *id, const char *core)
+static bool matching_serial(const state_file_t *id, const char *core, bool *has_serial)
 {
     for (const char *line = id->value; *line;) {
         size_t length = strcspn(line, "\r\n");
+        if (length >= 7 && strncasecmp(line, "serial:", 7) == 0) *has_serial = true;
         if (length == 8 + strlen(core) && strncasecmp(line, "serial: ", 8) == 0 &&
             strncasecmp(line + 8, core, length - 8) == 0) return true;
         line += length;
@@ -232,9 +251,12 @@ void ssh_identify(const mister_snapshot_t *snapshot, game_t *game)
     filename_t file = basename_of(start->value);
     if (!*core->value || !file.size || start->changed_ns > core->changed_ns) return;
     if (has_suffix(file, ".mra")) {
-        if (start->changed_ns < core->changed_ns - 30 * SECOND_NS &&
-            (id->changed_ns < start->changed_ns || !matching_serial(id, core->value))) return;
-        game_set(game, "arcade", (filename_t){file.text, file.size - 4}, file);
+        bool has_serial = false;
+        bool matching = id->changed_ns >= start->changed_ns &&
+                        matching_serial(id, core->value, &has_serial);
+        if (start->changed_ns < core->changed_ns - 30 * SECOND_NS && !matching) return;
+        if (game_set(game, "arcade", (filename_t){file.text, file.size - 4}, file) &&
+            (!has_serial || matching)) set_arcade_rom(game, core->value);
         return;
     }
 

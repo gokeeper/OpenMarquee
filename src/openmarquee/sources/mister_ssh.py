@@ -68,15 +68,16 @@ def identify(snapshot: Snapshot) -> GameEvent:
     if not core or not start.name or snapshot.start.changed_ns > snapshot.core.changed_ns:
         return state_event("unknown")
     if start.suffix.lower() == ".mra":
-        if snapshot.start.changed_ns < snapshot.core.changed_ns - 30 * SECOND_NS:
-            # Recent firmware also writes the arcade setname to GAMEID.
-            serial = f"serial: {core.casefold()}"
-            if (
-                snapshot.game_id.changed_ns < snapshot.start.changed_ns
-                or serial not in snapshot.game_id.value.casefold().splitlines()
-            ):
-                return state_event("unknown")
-        return game_event("arcade", start.stem, start.name, arcade=True)
+        # Recent firmware also writes the arcade set name to GAMEID.
+        lines = snapshot.game_id.value.casefold().splitlines()
+        fresh = snapshot.game_id.changed_ns >= snapshot.start.changed_ns
+        matching = fresh and f"serial: {core.casefold()}" in lines
+        if snapshot.start.changed_ns < snapshot.core.changed_ns - 30 * SECOND_NS and not matching:
+            return state_event("unknown")
+        conflict = fresh and not matching and any(line.startswith("serial:") for line in lines)
+        return game_event(
+            "arcade", start.stem, start.name, arcade=True, set_name="" if conflict else core
+        )
 
     system = system_key(core)
     extensions = ROM_EXTENSIONS.get(system)

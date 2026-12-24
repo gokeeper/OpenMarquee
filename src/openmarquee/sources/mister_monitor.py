@@ -36,7 +36,10 @@ def parse_snapshot(data: bytes) -> GameEvent:
     if not core.strip() or not title.strip():
         return state_event("unknown")
     key = "arcade" if arcade else system_key(system.strip() or core)
-    return game_event(key, title, path, arcade=arcade)
+    raw = snapshot.get("core_raw")
+    return game_event(
+        key, title, path, arcade=arcade, set_name=raw.strip() if isinstance(raw, str) else ""
+    )
 
 
 class MonitorSource:

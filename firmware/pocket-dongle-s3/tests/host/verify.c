@@ -54,6 +54,26 @@ static void save_file(const char *path, const frame_t *frame)
 
 http_result_t mock_response(const char *url, int timeout_ms)
 {
+    if (strstr(url, "jeuInfos.php")) {
+        assert(timeout_ms == 35000 && strstr(url, "systemeid=75&") && strstr(url, "romtype=rom&"));
+        assert(!strstr(url, "recherche=") && !strstr(url, ".mra"));
+        if (strstr(url, "romnom=absent.zip")) return (http_result_t){.status = 404};
+        if (strstr(url, "romnom=blocked.zip")) return (http_result_t){.status = 429};
+        const char mock[] =
+            "{\"response\":{\"jeu\":{\"id\":37377,\"systeme\":{\"id\":6},"
+            "\"rom\":{\"romfilename\":\"SF2CE.ZIP\"},\"roms\":[{\"romfilename\":\"other.zip\"}],"
+            "\"medias\":[{\"type\":\"marquee\"}]}}}";
+        return (http_result_t){.data = (uint8_t *)strdup(mock), .length = sizeof(mock) - 1, .status = 200};
+    }
+    if (strstr(url, "systemeid=6&jeuid=37377&")) {
+        assert(strstr(url, "media=marquee"));
+        image_bytes = read_file("input.png", &image_len);
+        return (http_result_t){.data = image_bytes, .length = image_len, .status = 200};
+    }
+    if (strstr(url, "recherche=Fallback")) {
+        ++requests;
+        return (http_result_t){.status = 404};
+    }
     bool metadata = strstr(url, "jeuRecherche.php") != NULL;
     assert(timeout_ms == (metadata ? 18000 : 30000));
     assert(strncmp(url, "https://api.screenscraper.fr/api2/", sizeof("https://api.screenscraper.fr/api2/") - 1) == 0);
@@ -146,6 +166,27 @@ static bool active(void *unused)
 {
     (void)unused;
     return true;
+}
+
+static void check_sets(void)
+{
+    frame_t frame;
+    artwork_info_t info;
+    game_t game = {.system = "arcade", .arcade_rom = "sf2ce.zip", .title = "Fallback"};
+    assert(screenscraper_lookup(&game, &frame, &info, active, NULL) == SS_FOUND);
+    assert(requests == 0 && info.game_id == 37377 && !strcmp(info.media, "marquee"));
+    strcpy(game.arcade_rom, "other.zip");
+    assert(screenscraper_lookup(&game, &frame, &info, active, NULL) == SS_MISS);
+    assert(requests == 1);
+    strcpy(game.arcade_rom, "absent.zip");
+    assert(screenscraper_lookup(&game, &frame, &info, active, NULL) == SS_MISS);
+    assert(requests == 2);
+    strcpy(game.arcade_rom, "blocked.zip");
+    assert(screenscraper_lookup(&game, &frame, &info, active, NULL) == SS_UNAVAILABLE);
+    assert(requests == 2 && !strcmp(screenscraper_status(), "rate limited"));
+    const char wrong[] = "{\"response\":{\"jeu\":{\"systeme\":{\"id\":3},\"id\":7,"
+        "\"rom\":{\"romfilename\":\"sf2ce.zip\"},\"medias\":[{\"type\":\"marquee\"}]}}}";
+    assert(ss_rom_metadata(wrong, strlen(wrong), "sf2ce.zip").game_id == 0);
 }
 
 static void check_champion_edition(void)
@@ -283,6 +324,9 @@ int main(int argc, char **argv)
     } else if (strcmp(argv[1], "http") == 0) {
         check_http();
         return 0;
+    } else if (strcmp(argv[1], "sets") == 0) {
+        check_sets();
+        return 0;
     } else if (strcmp(argv[1], "artwork") == 0) {
         simulate_artwork();
         return 0;
@@ -302,6 +346,6 @@ int main(int argc, char **argv)
         check_protocol();
         return 0;
     }
-    printf("%d\n%s\n%s\n%s\n", game.state, game.system, game.title, game.filename);
+    printf("%d\n%s\n%s\n%s\n%s\n", game.state, game.system, game.title, game.filename, game.arcade_rom);
     return 0;
 }

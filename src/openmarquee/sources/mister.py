@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
-from ..models import GameEvent, GameIdentity, GameState
+from ..models import GameEvent, GameIdentity, GameState, mame_filename
 
 log = logging.getLogger(__name__)
 
@@ -39,10 +39,14 @@ def system_key(name: str) -> str:
     return SYSTEM_ALIASES.get(name) or re.sub(r"[^a-z0-9]+", "-", name).strip("-")[:64]
 
 
-def game_event(system: str, title: str, path: str = "", *, arcade: bool = False) -> GameEvent:
+def game_event(
+    system: str, title: str, path: str = "", *, arcade: bool = False, set_name: str = ""
+) -> GameEvent:
     filename = PurePosixPath(path).name
     mra = filename if arcade and filename.lower().endswith(".mra") else None
-    rom = filename if filename and not arcade else None
+    rom = mame_filename(set_name) if mra else None
+    if not arcade:
+        rom = filename or None
     try:
         game = GameIdentity("mister", system, title, rom_name=rom, mra_name=mra)
     except ValueError as error:

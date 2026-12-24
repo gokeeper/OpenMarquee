@@ -74,4 +74,6 @@ A later physical test displayed the wide blue Captain Commando logo for the Worl
 
 For Street Fighter II' Champion Edition, the MRA title returned an empty ScreenScraper result. Restoring the catalog colon yielded a single match, game `37377`. Linux and firmware host replays selected and cached its 512×145 marquee for the World 920513 and 920803 sets.
 
+Live Linux filename lookups matched `sf2ce.zip` and `sf2ceec.zip` to game 37377, `wofj.zip` to 44111 and `captcomm.zip` to 37358. The firmware host replay used the captured responses with renamed MRA files, selected the cabinet marquee in each case and read back the cached frame. Physical testing of the new set lookup is pending.
+
 Physical testing of MiSTer Monitor on the dongle, the alternate GNPE pin map and end-to-end timing remains open.

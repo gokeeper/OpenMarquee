@@ -24,7 +24,11 @@ def test_ssh_arcade_uses_loaded_mra_and_rejects_stale_state() -> None:
         empty,
     )
     assert identify(snapshot).game == GameIdentity(
-        "mister", "arcade", "Example (Japan)", mra_name="Example (Japan).mra"
+        "mister",
+        "arcade",
+        "Example (Japan)",
+        mra_name="Example (Japan).mra",
+        rom_name="example.zip",
     )
     assert identify(replace(snapshot, core=state("Menu", 120))).state == "idle"
     assert identify(replace(snapshot, core=state("", 120))).state == "unknown"
@@ -33,6 +37,25 @@ def test_ssh_arcade_uses_loaded_mra_and_rejects_stale_state() -> None:
     assert identify(loading).state == "unknown"
     slow = replace(snapshot, core=state("example", 140), game_id=state("Serial: example", 139))
     assert identify(slow).game == identify(snapshot).game
+    conflict = identify(replace(snapshot, game_id=state("Serial: other", 100))).game
+    assert conflict and conflict.rom_name is None
+
+
+def test_mame_set_does_not_change_mra_cache_identity() -> None:
+    mra = "Street Fighter II' Champion Edition (World 920513).mra"
+    empty = state("")
+    snapshot = Snapshot(
+        state("SF2CE", 100),
+        state("/_Arcade/" + mra, 99),
+        empty,
+        empty,
+        empty,
+        state("Serial: sf2ce", 100),
+    )
+    game = identify(snapshot).game
+    assert game and game.rom_name == "sf2ce.zip" and game.mra_name == mra
+    original = replace(game, rom_name=None)
+    assert game.key == original.key and game.artwork_key == original.artwork_key
 
 
 def test_ssh_console_requires_a_fresh_rom_selection() -> None:
@@ -64,6 +87,10 @@ def test_monitor_normalizes_game_identity_and_keeps_arcade_variants() -> None:
     world = parse_snapshot(json.dumps({**base, "game_path": "/a/Example (World).mra"}).encode())
     assert japan.game == GameIdentity("mister", "arcade", "Example", mra_name="Example (Japan).mra")
     assert world.game is not None and world.game.key != japan.game.key
+    for raw, expected in (("WOFJ", "wofj.zip"), ("Arcade", None), ("../wofj", None), (3, None)):
+        payload = dict(base, core_raw=raw, game_path="/a/Example.mra")
+        game = parse_snapshot(json.dumps(payload).encode()).game
+        assert game and game.rom_name == expected
     console = {
         **base,
         "core": "Sega Genesis/Mega Drive",

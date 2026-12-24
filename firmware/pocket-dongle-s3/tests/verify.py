@@ -87,10 +87,11 @@ def compile_harness(idf: Path, build: Path) -> Path:
 def expected(event):
     number = {"unknown": 0, "idle": 1, "playing": 2}[event.state]
     if event.game is None:
-        return f"{number}\n\n\n\n"
+        return f"{number}\n\n\n\n\n"
     game = event.game
     filename = game.mra_name or game.rom_name or ""
-    return f"{number}\n{game.system}\n{game.title}\n{filename}\n"
+    arcade_rom = game.rom_name if game.system == "arcade" else None
+    return f"{number}\n{game.system}\n{game.title}\n{filename}\n{arcade_rom or ''}\n"
 
 
 def check_monitors(run, build: Path, recordings: list[Path]) -> None:
@@ -104,6 +105,10 @@ def check_monitors(run, build: Path, recordings: list[Path]) -> None:
     }
     snapshots = [
         arcade,
+        {**arcade, "core_raw": "GaLaGa"},
+        {**arcade, "core_raw": "../galaga"},
+        {**arcade, "core_raw": "a" * 65},
+        {**arcade, "core_raw": "Arcade"},
         {**arcade, "game_path": "/_Arcade/Galaga (Namco).mra"},
         {
             "seq": 1,
@@ -153,6 +158,12 @@ def check_ssh(run, build: Path, recordings: list[Path]) -> None:
     menu = capture("menu.wire", CORENAME=(1, "Menu"))
     mra = "/media/fat/_Arcade/Galaga (Midway, Set 1).mra"
     arcade = capture("arcade.wire", CORENAME=(3, "galaga"), STARTPATH=(2, mra))
+    serial = capture(
+        "serial.wire", CORENAME=(3, "GaLaGa"), STARTPATH=(2, mra), GAMEID=(3, "Serial: galaga")
+    )
+    conflict = capture(
+        "conflict.wire", CORENAME=(3, "galaga"), STARTPATH=(2, mra), GAMEID=(3, "Serial: other")
+    )
     loading = capture("loading.wire", CORENAME=(3, "galaga"), STARTPATH=(4, mra))
     nes = {
         "CORENAME": (9, "NES"),
@@ -162,10 +173,10 @@ def check_ssh(run, build: Path, recordings: list[Path]) -> None:
     }
     playing = capture("nes.wire", **nes, FILESELECT=(11, "selected"))
     browsing = capture("browsing.wire", **nes, FILESELECT=(12, "active"))
-    for path in (menu, arcade, loading, playing, browsing, *recordings):
+    for path in (menu, arcade, serial, conflict, loading, playing, browsing, *recordings):
         assert run("ssh", path, path) == expected(ssh_game(path.read_bytes()))
     for before, after in ((menu, arcade), (arcade, playing), (playing, browsing)):
-        assert run("ssh", before, after) == "0\n\n\n\n"
+        assert run("ssh", before, after) == "0\n\n\n\n\n"
 
 
 def check_artwork(run, build: Path) -> None:
@@ -228,6 +239,7 @@ def main() -> None:
         check_ssh(run, build, [p.resolve() for p in args.ssh_recording])
         run("http")
         check_artwork(run, build)
+        run("sets")
         run("protocol")
     print("Passed MiSTer replay, HTTP streaming, ScreenScraper mocks, PNG cache and iPixel checks.")
 

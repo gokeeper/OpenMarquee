@@ -7,7 +7,14 @@ from ..config import ScreenScraperSettings
 from ..models import GameIdentity
 from .base import ArtworkProvider, ArtworkResult
 from .cache import ArtworkCache, cache_key
-from .screenscraper import LOOKUP_TIMEOUT, LookupUnavailable, ScreenScraper, catalog_title
+from .screenscraper import (
+    LOOKUP_TIMEOUT,
+    ROM_TIMEOUT,
+    LookupUnavailable,
+    ScreenScraper,
+    arcade_rom,
+    catalog_title,
+)
 
 log = logging.getLogger(__name__)
 _REGIONS = {"japan": "jp", "usa": "us", "europe": "eu", "world": "wor"}
@@ -56,7 +63,10 @@ class ArtworkResolver:
         legacy = None
         if game.system == "arcade":
             key = cache_key("arcade-wide-v1", key)
-        miss_key = cache_key("screenscraper-miss-v4", key)
+        rom = arcade_rom(game) if game_id is None else None
+        miss_key = (
+            cache_key("set-miss-v1", key, rom) if rom else cache_key("screenscraper-miss-v4", key)
+        )
         if self.cache is not None:
             if (asset := await asyncio.to_thread(self.cache.asset, key)) is not None:
                 log.info("artwork_cache_hit")
@@ -75,7 +85,7 @@ class ArtworkResolver:
             return legacy
 
         try:
-            async with asyncio.timeout(LOOKUP_TIMEOUT):
+            async with asyncio.timeout(LOOKUP_TIMEOUT + (ROM_TIMEOUT if rom else 0)):
                 asset = await self.remote.lookup(game, game_id, preferred, priority)
         except (LookupUnavailable, TimeoutError) as error:
             log.info(

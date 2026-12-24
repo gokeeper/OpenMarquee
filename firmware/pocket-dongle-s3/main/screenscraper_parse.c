@@ -335,23 +335,59 @@ static int game_token(int token, const char *json, int offset, int length, void 
     return search->invalid;
 }
 
-ss_match_t ss_metadata(const char *json, size_t length, const char *title, const char *query, int system)
+static bool response_info(const char *json, size_t length, ss_match_t *match)
 {
-    ss_match_t match = {.game_id = -1, .per_minute = -1, .daily_remaining = -1, .misses_remaining = -1};
+    *match = (ss_match_t){.game_id = -1, .per_minute = -1, .daily_remaining = -1, .misses_remaining = -1};
     int parsed = mjson(json, length, NULL, NULL);
-    if (parsed <= 0 || (size_t)parsed + strspn(json + parsed, " \t\r\n") != length) return match;
-
-    const char *games;
-    int size;
-    if (mjson_find(json, length, "$.response.jeux", &games, &size) != '[') return match;
+    if (parsed <= 0 || (size_t)parsed + strspn(json + parsed, " \t\r\n") != length) return false;
+    if (mjson_find(json, length, "$.response", NULL, NULL) != '{') return false;
 
     // Search responses can contain megabytes of unrelated fields. Decode only the
     // handful of fields used by matching and media selection.
     cJSON *user = json_field(json, length, "$.response.ssuser");
-    match.per_minute = nonnegative(field(user, "maxrequestsperdmin"));
-    match.daily_remaining = remaining(user, "maxrequestsperday", "requeststoday");
-    match.misses_remaining = remaining(user, "maxrequestskoperday", "requestskotoday");
+    match->per_minute = nonnegative(field(user, "maxrequestsperdmin"));
+    match->daily_remaining = remaining(user, "maxrequestsperday", "requeststoday");
+    match->misses_remaining = remaining(user, "maxrequestskoperday", "requestskotoday");
     cJSON_Delete(user);
+    return true;
+}
+
+ss_match_t ss_rom_metadata(const char *json, size_t length, const char *filename)
+{
+    ss_match_t match;
+    if (!response_info(json, length, &match)) return match;
+    match.game_id = 0;
+    // Inspect only the selected ROM. The sibling roms array lists other sets
+    // and can be much larger than the ESP32's available internal heap.
+    cJSON *value = json_field(json, length, "$.response.jeu.rom.romfilename");
+    bool exact = *filename && !strcasecmp(string(value), filename);
+    cJSON_Delete(value);
+    if (!exact) return match;
+    value = json_field(json, length, "$.response.jeu.systeme.id");
+    int system = nonnegative(value);
+    cJSON_Delete(value);
+    if (!system_matches(75, system)) return match;
+    value = json_field(json, length, "$.response.jeu.id");
+    int game_id = nonnegative(value);
+    cJSON_Delete(value);
+    if (game_id <= 0) return match;
+    value = json_field(json, length, "$.response.jeu.medias");
+    match.media = media_mask(value);
+    cJSON_Delete(value);
+    if (match.media) {
+        match.game_id = game_id;
+        match.system_id = system;
+    }
+    return match;
+}
+
+ss_match_t ss_metadata(const char *json, size_t length, const char *title, const char *query, int system)
+{
+    ss_match_t match;
+    if (!response_info(json, length, &match)) return match;
+    const char *games;
+    int size;
+    if (mjson_find(json, length, "$.response.jeux", &games, &size) != '[') return match;
 
     search_t search = {.match = &match, .title = title, .query = query, .system = system};
     int consumed = mjson(games, size, game_token, &search);
