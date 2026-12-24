@@ -42,7 +42,7 @@ _ARCADE_DATE = re.compile(
     rf"(?:{_REGION}) [0-9]{{2}}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])", re.IGNORECASE
 )
 _ARCADE_SUBTITLE = re.compile(
-    r"^(\S+(?: \S+)+? (?:II|III|IV|V|VI|VII|VIII|IX|X)) (?=[a-z0-9])", re.IGNORECASE
+    r"^(\S+(?: \S+)+? (?:II|III|IV|V|VI|VII|VIII|IX|X))(':?)? (?=[a-z0-9])", re.IGNORECASE
 )
 _TRAILING_TAG = re.compile(r"\s+\(([^()]+)\)$")
 log = logging.getLogger(__name__)
@@ -109,6 +109,9 @@ def _search_term(query: str, system_id: int) -> str:
     # MRA filenames may omit a catalog colon after a sequel number. Keep the
     # entire cleaned title for ranking, including every word of the subtitle.
     if system_id == SYSTEM_IDS["arcade"] and (match := _ARCADE_SUBTITLE.match(query)):
+        if match[2]:
+            # Keep the edition in the search to avoid a multi-megabyte series result.
+            return f"{match[1]}' : {query[match.end():]}"
         return match[1]
     return query
 

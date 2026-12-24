@@ -114,6 +114,23 @@ def test_arcade_subtitle_is_required_after_shorter_search() -> None:
     assert screenscraper._match_game(candidates, title, cleaned, 75) is None
 
 
+@pytest.mark.parametrize("revision", ["920313", "920513", "920803"])
+def test_champion_edition_search_keeps_full_edition(revision: str) -> None:
+    title = f"Street Fighter II' Champion Edition (World {revision})"
+    cleaned = screenscraper.catalog_title(GameIdentity("mister", "arcade", title))
+    catalog = "Street Fighter II' : Champion Edition"
+    assert screenscraper._search_term(cleaned, 75) == catalog
+    assert screenscraper._search_term(catalog, 75) == catalog
+    assert screenscraper._search_term(cleaned, 3) == cleaned
+    others = [
+        entry(37378, system_id=6, title="Street Fighter II' : Hyper Fighting"),
+        entry(42982, system_id=6, title="Street Fighter II : The World Warrior"),
+    ]
+    assert screenscraper._match_game(others, title, cleaned, 75) is None
+    ce = entry(37377, system_id=6, title=catalog)
+    assert screenscraper._match_game([*others, ce], title, cleaned, 75) == ce
+
+
 def test_explicit_id_reads_details_and_honors_reported_daily_quota() -> None:
     def handle(request: httpx.Request) -> httpx.Response:
         assert request.url.path.endswith("jeuInfos.php")

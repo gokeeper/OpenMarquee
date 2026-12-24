@@ -56,7 +56,7 @@ class ArtworkResolver:
         legacy = None
         if game.system == "arcade":
             key = cache_key("arcade-wide-v1", key)
-        miss_key = cache_key("screenscraper-miss-v3", key)
+        miss_key = cache_key("screenscraper-miss-v4", key)
         if self.cache is not None:
             if (asset := await asyncio.to_thread(self.cache.asset, key)) is not None:
                 log.info("artwork_cache_hit")

@@ -148,14 +148,13 @@ ss_status_t screenscraper_lookup(const game_t *game, frame_t *frame, artwork_inf
         return SS_UNAVAILABLE;
     }
 
-    char query[sizeof(game->title)];
+    char query[sizeof(game->title) + 2];
     ss_search_title(game->title, system, query, sizeof(query));
-    size_t end = ss_search_term_length(query, system);
-    char saved = query[end];
-    query[end] = 0;
+    ss_prepare_search(query, sizeof(query), system);
     http_result_t response = request("jeuRecherche.php", system, "recherche", query, 0);
-    query[end] = saved; // Match against the full title, never the search prefix alone.
     if (!response.data) return response.status == 404 ? SS_MISS : SS_UNAVAILABLE;
+    // Always rank against the complete cleaned title, never a search prefix.
+    ss_search_title(game->title, system, query, sizeof(query));
     ss_match_t match = ss_metadata((const char *)response.data, response.length, game->title, query,
                                   system);
     free(response.data);

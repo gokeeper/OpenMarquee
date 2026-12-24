@@ -98,25 +98,40 @@ static bool strip_suffix(char *suffix, bool arcade)
     return all_tags || (arcade && count == 2 && *suffix && set_tag(last));
 }
 
-size_t ss_search_term_length(const char *query, int system)
+void ss_prepare_search(char *term, size_t capacity, int system)
 {
     // A colon separating an arcade sequel and its subtitle may be missing
     // from the MRA filename. Use at least two words plus the sequel number.
-    if (system != 75) return strlen(query);
+    if (system != 75) return;
     static const char *const sequels[] = {"II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"};
-    const char *word = query;
+    char *word = term;
     for (unsigned index = 0; *word; ++index) {
-        const char *end = strchr(word, ' ');
+        char *end = strchr(word, ' ');
         if (!end) break;
         if (index >= 2 && isalnum((unsigned char)end[1])) {
-            size_t n = end - word;
-            for (size_t i = 0; i < sizeof(sequels) / sizeof(*sequels); ++i)
-                if (strlen(sequels[i]) == n && !strncasecmp(word, sequels[i], n))
-                    return end - query;
+            char *number_end = end;
+            if (number_end > word && number_end[-1] == ':') --number_end;
+            bool prime = number_end > word && number_end[-1] == '\'';
+            if (prime) --number_end;
+            size_t n = number_end - word;
+            for (size_t i = 0; i < sizeof(sequels) / sizeof(*sequels); ++i) {
+                if (strlen(sequels[i]) != n || strncasecmp(word, sequels[i], n)) continue;
+                if (prime) {
+                    // A bare "Street Fighter II" returns several MiB of unrelated
+                    // editions. Restore the catalog separator and keep the subtitle.
+                    char *after_prime = number_end + 1;
+                    size_t remaining = strlen(end) + 1;
+                    if ((size_t)(after_prime - term) + 2 + remaining > capacity) return;
+                    memmove(after_prime + 2, end, remaining);
+                    memcpy(after_prime, " :", 2);
+                } else if (number_end == end) {
+                    *end = 0;
+                }
+                return;
+            }
         }
         word = end + 1;
     }
-    return strlen(query);
 }
 
 void ss_search_title(const char *title, int system, char *query, size_t capacity)

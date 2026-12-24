@@ -148,8 +148,35 @@ static bool active(void *unused)
     return true;
 }
 
+static void check_champion_edition(void)
+{
+    const char title[] = "Street Fighter II' Champion Edition (World 920513)";
+    const char catalog[] = "Street Fighter II' : Champion Edition";
+    const char other[] = "{\"response\":{\"jeux\":["
+        "{\"id\":37378,\"systeme\":{\"id\":6},\"nom\":\"Street Fighter II' : Hyper Fighting\"},"
+        "{\"id\":42982,\"systeme\":{\"id\":6},\"nom\":\"Street Fighter II : The World Warrior\"}]}}";
+    const char result[] = "{\"response\":{\"jeux\":[{\"id\":37377,\"systeme\":{\"id\":6},"
+        "\"noms\":[{\"text\":\"Street Fighter 2' - Champion Edition\"},"
+        "{\"text\":\"Street Fighter II' : Champion Edition\"}],\"medias\":[{\"type\":\"marquee\"}]}]}}";
+    char term[sizeof(catalog)];
+    char query[sizeof(title)];
+    ss_search_title(title, 75, query, sizeof(query));
+    assert(!strcmp(query, "Street Fighter II' Champion Edition"));
+    strcpy(term, query);
+    ss_prepare_search(term, sizeof(term) - 1, 75);
+    assert(!strcmp(term, query)); // No room for the separator.
+    ss_prepare_search(term, sizeof(term), 75);
+    assert(!strcmp(term, catalog));
+    ss_prepare_search(term, sizeof(term), 75);
+    assert(!strcmp(term, catalog));
+    assert(ss_metadata(other, strlen(other), title, query, 75).game_id == 0);
+    ss_match_t match = ss_metadata(result, strlen(result), title, query, 75);
+    assert(match.game_id == 37377 && match.system_id == 6 && match.media == (1u << SS_MARQUEE));
+}
+
 static void simulate_artwork(void)
 {
+    check_champion_edition();
     artwork_info_t image;
     frame_t frame;
     mock_time_us = 0;
@@ -185,7 +212,8 @@ static void simulate_artwork(void)
     char query[128];
     ss_search_title(wofj.title, 75, query, sizeof(query));
     assert(!strcmp(query, "Tenchi wo Kurau II Sekiheki no Tatakai"));
-    assert(ss_search_term_length(query, 3) == strlen(query));
+    ss_prepare_search(query, sizeof(query), 3);
+    assert(!strcmp(query, "Tenchi wo Kurau II Sekiheki no Tatakai"));
     const char other[] = "{\"response\":{\"jeux\":[{\"id\":1,\"systeme\":{\"id\":6},"
                          "\"nom\":\"Tenchi wo Kurau II: Another Subtitle\"}]}}";
     assert(ss_metadata(other, strlen(other), wofj.title, query, 75).game_id == 0);
