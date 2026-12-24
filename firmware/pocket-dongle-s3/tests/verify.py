@@ -28,6 +28,14 @@ def compile_harness(idf: Path, build: Path) -> Path:
     main = PROJECT / "main"
     cjson = idf / "components" / "json" / "cJSON"
     jpeg = PROJECT / "managed_components" / "espressif__esp_jpeg" / "include"
+    mjson = PROJECT / "managed_components" / "jef-sure__mjson" / "src"
+    arcade = PROJECT.parents[1] / "src/openmarquee/artwork/screenscraper-arcade-systems.txt"
+    catalog_source = build / "arcade_systems.c"
+    catalog_source.write_text(
+        "const char _binary_screenscraper_arcade_systems_txt_start[] = "
+        + json.dumps(arcade.read_text())
+        + ";\n"
+    )
     libs = subprocess.check_output(
         ["pkg-config", "--cflags", "--libs", "libpng", "openssl", "zlib"], text=True
     )
@@ -39,9 +47,16 @@ def compile_harness(idf: Path, build: Path) -> Path:
             "-Wall",
             "-Wextra",
             "-Werror",
+            "-Wno-unused-but-set-variable",  # mjson's local string/number counters
             "-DCJSON_NESTING_LIMIT=24",
+            "-DMJSON_ENABLE_PRINT=0",
+            "-DMJSON_ENABLE_BASE64=0",
+            "-DMJSON_ENABLE_RPC=0",
+            "-DMJSON_ENABLE_PRETTY=0",
+            "-DMJSON_ENABLE_MERGE=0",
+            "-DMJSON_ENABLE_NEXT=0",
             '-DSD_ROOT="sd"',
-            *[f"-I{path}" for path in (host, main, cjson, jpeg)],
+            *[f"-I{path}" for path in (host, main, cjson, jpeg, mjson)],
             str(host / "verify.c"),
             *[
                 str(main / f"{name}.c")
@@ -55,6 +70,8 @@ def compile_harness(idf: Path, build: Path) -> Path:
                 )
             ],
             str(cjson / "cJSON.c"),
+            str(mjson / "mjson.c"),
+            str(catalog_source),
             *shlex.split(libs),
             "-lm",
             "-o",
@@ -151,7 +168,8 @@ def check_ssh(run, build: Path, recordings: list[Path]) -> None:
 
 def check_artwork(run, build: Path) -> None:
     (build / "sd").mkdir()
-    with Image.new("RGBA", (200, 100), (255, 100, 0, 128)) as image:
+    with Image.new("RGBA", (200, 100)) as image:
+        image.paste((255, 100, 0, 128), (50, 25, 150, 75))
         image.save(build / "input.png")
     run("artwork")
     run("cache")
@@ -168,6 +186,7 @@ def check_artwork(run, build: Path) -> None:
         assert image.mode == "RGB"
         assert image.getpixel((0, 0)) == (0, 0, 0)
         assert image.getpixel((64, 16)) == (128, 50, 0)
+        assert image.getbbox() == (32, 0, 96, 32)
     with Image.open(build / "title.png") as image:
         assert image.size == (128, 32) and image.getbbox()
     metadata[0].with_suffix(".png").write_bytes(b"corrupted")

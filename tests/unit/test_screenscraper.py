@@ -48,6 +48,9 @@ def test_unique_match_and_region_fallback_use_only_official_endpoints() -> None:
             )
         assert request.url.path.endswith("mediaJeu.php")
         assert request.url.params["jeuid"] == "101"
+        assert request.url.params["maxwidth"] == "512"
+        assert request.url.params["maxheight"] == "256"
+        assert request.url.params["outputformat"] == "png"
         if request.url.params["media"] == "wheel(jp)":
             return httpx.Response(200, stream=httpx.ByteStream(b"NOMEDIA"))
         assert request.url.params["media"] == "wheel(us)"
@@ -95,6 +98,88 @@ def test_explicit_id_reads_details_and_honors_reported_daily_quota() -> None:
                 await ScreenScraper(client, AUTH).lookup(GAME, 101, PREFS, MEDIA)
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("game", "query", "search_system", "media_system", "candidates", "expected_id"),
+    [
+        (
+            GameIdentity("mister", "arcade", "Galaga (Midway, Set 1)"),
+            "Galaga",
+            "75",
+            "155",
+            [
+                entry(1, system_id=168, title="Galaga"),
+                entry(2, system_id=3, title="Galaga"),
+                entry(3, system_id=155, title="Galaga"),
+                entry(4, system_id=155, title="Galaga '88"),
+            ],
+            "3",
+        ),
+        (
+            GameIdentity("mister", "nes", "Super Mario Bros. (USA) (Rev 1)"),
+            "Super Mario Bros.",
+            "3",
+            "3",
+            [
+                entry(1, title="Super Mario Bros"),
+                entry(2, title="Super Mario Bros."),
+                entry(3, title="Super Mario Bros. 2"),
+            ],
+            "2",
+        ),
+    ],
+)
+def test_screen_scraper_matches_large_catalog_responses(
+    game: GameIdentity,
+    query: str,
+    search_system: str,
+    media_system: str,
+    candidates: list[dict],
+    expected_id: str,
+) -> None:
+    requests = []
+    image = BytesIO()
+    Image.new("RGBA", (512, 128), "red").save(image, "PNG")
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if len(requests) == 1:
+            assert request.url.path.endswith("jeuRecherche.php")
+            assert request.url.params["recherche"] == query
+            assert request.url.params["systemeid"] == search_system
+            return response(
+                {"jeux": [{"irrelevant": "z" * (3 * 1024**2), **candidates[0]}, *candidates[1:]]}
+            )
+        assert request.url.path.endswith("mediaJeu.php")
+        assert request.url.params["systemeid"] == media_system
+        assert request.url.params["jeuid"] == expected_id
+        return httpx.Response(200, stream=httpx.ByteStream(image.getvalue()))
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            asset = await ScreenScraper(client, AUTH).lookup(game, None, PREFS, MEDIA)
+        assert asset is not None and asset.provenance.endswith(f"gameid={expected_id}")
+        assert len(requests) == 2
+
+    asyncio.run(scenario())
+
+
+def test_screen_scraper_rejects_oversized_responses_and_plaintext_login_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(screenscraper, "MAX_JSON_BYTES", 64)
+
+    async def scenario(body: bytes, reason: str) -> None:
+        def handle(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, stream=httpx.ByteStream(body))
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            with pytest.raises(LookupUnavailable, match=reason):
+                await ScreenScraper(client, AUTH).lookup(GAME, None, PREFS, MEDIA)
+
+    asyncio.run(scenario(b"z" * 65, "response_too_large"))
+    asyncio.run(scenario(b"Erreur de login", "credentials_or_client_rejected"))
 
 
 @pytest.mark.parametrize(

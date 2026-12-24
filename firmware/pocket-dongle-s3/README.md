@@ -80,7 +80,7 @@ config {"ss_devid":"Approved developer ID","ss_devpassword":"Approved developer 
 reboot
 ```
 
-Optionally include `ss_user` and `ss_password` together. Live artwork needs a working network connection and clock sync for HTTPS. The device searches the exact title within the mapped arcade, NES or SNES system, then tries the advertised wheel and marquee media. It fits PNG or baseline JPEG art to 128×32 on black and saves the resulting PNG with a JSON attribution and checksum under `/openmarquee` on microSD. The cache is checked first on later launches and after a reboot. While artwork is unavailable the panel displays the title using the firmware’s compact ASCII font. [ScreenScraper Web API](https://www.screenscraper.fr/webapi2.php)
+Use the standard developer password in `ss_devpassword`. Optionally include `ss_user` and `ss_password` together. Live artwork needs a working network connection and clock sync for HTTPS. The device matches catalog titles within Arcade, NES or SNES and removes recognized region, revision, and arcade set tags from the search term. It requests the matched system’s advertised wheel or marquee at up to 512×256, trims transparent borders, and fits the PNG or baseline JPEG onto a black 128×32 frame. It saves the PNG with JSON attribution and a checksum under `/openmarquee` on microSD. The cache is checked first on later launches and after a reboot. While artwork is unavailable the panel displays the title using the firmware’s compact ASCII font. [ScreenScraper Web API](https://www.screenscraper.fr/webapi2.php)
 
 ## Standalone bench checks
 

@@ -1,12 +1,13 @@
 import asyncio
 import logging
 import re
+from dataclasses import replace
 
 from ..config import ScreenScraperSettings
 from ..models import GameIdentity
 from .base import ArtworkProvider, ArtworkResult
 from .cache import ArtworkCache, cache_key
-from .screenscraper import LookupUnavailable, ScreenScraper
+from .screenscraper import LOOKUP_TIMEOUT, LookupUnavailable, ScreenScraper, catalog_title
 
 log = logging.getLogger(__name__)
 _REGIONS = {"japan": "jp", "usa": "us", "europe": "eu", "world": "wor"}
@@ -35,6 +36,15 @@ class ArtworkResolver:
                 value = int(match[1])
                 if value <= 2**31 - 1:
                     game_id = value
+        if game_id is None and self.settings.game_ids:
+            catalog_game = replace(
+                game,
+                title=catalog_title(game),
+                rom_name=None,
+                mra_name=None,
+                region=None,
+            )
+            game_id = self.settings.game_ids.get(catalog_game.artwork_key)
         region = (game.region or "").casefold()
         region = _REGIONS.get(region, region)
         preferred = self.settings.region_preferences
@@ -42,17 +52,18 @@ class ArtworkResolver:
             preferred = tuple(dict.fromkeys((region, *preferred)))
 
         key = cache_key("screenscraper", game.key, game_id, preferred, self.settings.media_priority)
+        miss_key = cache_key("screenscraper-miss-v2", key)
         if self.cache is not None:
             if (asset := await asyncio.to_thread(self.cache.asset, key)) is not None:
                 log.info("artwork_cache_hit")
                 return asset
         if self.remote is None:
             return None
-        if self.cache is not None and await asyncio.to_thread(self.cache.missed, key):
+        if self.cache is not None and await asyncio.to_thread(self.cache.missed, miss_key):
             return None
 
         try:
-            async with asyncio.timeout(10.0):
+            async with asyncio.timeout(LOOKUP_TIMEOUT):
                 asset = await self.remote.lookup(
                     game, game_id, preferred, self.settings.media_priority
                 )
@@ -64,7 +75,7 @@ class ArtworkResolver:
             return None
         if self.cache is not None:
             if asset is None:
-                await asyncio.to_thread(self.cache.store_miss, key)
+                await asyncio.to_thread(self.cache.store_miss, miss_key)
             else:
                 await asyncio.to_thread(self.cache.store_asset, key, asset)
         return asset

@@ -26,3 +26,7 @@ string(SUBSTRING "${command_and_tail}" 0 ${end} ssh_command)
 set(command_file "${CMAKE_CURRENT_BINARY_DIR}/mister-command.txt")
 file(CONFIGURE OUTPUT "${command_file}" CONTENT "${ssh_command}" @ONLY)
 target_add_binary_data(${COMPONENT_LIB} "${command_file}" TEXT)
+
+target_add_binary_data(${COMPONENT_LIB}
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../../src/openmarquee/artwork/screenscraper-arcade-systems.txt"
+    TEXT)

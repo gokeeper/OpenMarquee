@@ -3,10 +3,12 @@ import hashlib
 import json
 import logging
 import os
+import re
 import unicodedata
 from collections import deque
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
+from importlib.resources import files
 from time import monotonic
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -18,8 +20,22 @@ from .base import ArtworkResult
 
 API_ROOT = "https://api.screenscraper.fr/api2/"
 SYSTEM_IDS = {"arcade": 75, "nes": 3, "snes": 4}
-MAX_JSON_BYTES = 2 * 1024 * 1024
-REQUEST_TIMEOUT = 5.0
+ARCADE_SYSTEMS = frozenset(
+    map(int, files(__package__).joinpath("screenscraper-arcade-systems.txt").read_text().split())
+)
+MAX_JSON_BYTES = 12 * 1024 * 1024
+METADATA_TIMEOUT = 18.0
+MEDIA_TIMEOUT = 6.0
+MEDIA_SIZE = {"maxwidth": 512, "maxheight": 256, "outputformat": "png"}
+LOOKUP_TIMEOUT = 25.0
+_ROM_TAG = re.compile(
+    r"(?:usa|japan|europe|world|asia|korea|australia|canada|brazil|china|taiwan|hong kong|"
+    r"france|germany|spain|italy|sweden|uk|nes|snes|rev\.?\s+[a-z0-9]+|"
+    r"v\d+(?:\.\d+)*|set\s+\d+[a-z]?)",
+    re.IGNORECASE,
+)
+_ARCADE_SET = re.compile(r"set\s+\d+[a-z]?", re.IGNORECASE)
+_TRAILING_TAG = re.compile(r"\s+\(([^()]+)\)$")
 log = logging.getLogger(__name__)
 
 
@@ -66,29 +82,76 @@ def _title(value: str) -> str:
     return " ".join(unicodedata.normalize("NFC", value.casefold()).split())
 
 
-def _names(value: object) -> list[str]:
+def catalog_title(game: GameIdentity) -> str:
+    title = game.title
+    while match := _TRAILING_TAG.search(title):
+        tags = [tag.strip() for tag in match[1].split(",")]
+        if all(_ROM_TAG.fullmatch(tag) for tag in tags) or (
+            game.system == "arcade" and len(tags) == 2 and _ARCADE_SET.fullmatch(tags[-1])
+        ):
+            title = title[: match.start()]
+        else:
+            break
+    return title
+
+
+def _title_words(title: str) -> tuple[str, ...]:
+    return tuple(re.findall(r"[^\W_]+", _title(title)))
+
+
+def _names(game: dict[str, object]) -> list[str]:
+    value = game.get("noms")
     if isinstance(value, list):
         names = [_object(item).get("text") for item in value]
+    elif isinstance(value, dict):
+        names = list(value.values())
+    elif value is None and isinstance(game.get("nom"), str):
+        names = [game["nom"]]
     else:
-        names = list(_object(value).values())
+        raise LookupUnavailable("invalid_response")
     if not all(isinstance(name, str) for name in names):
         raise LookupUnavailable("invalid_response")
     return [name for name in names if isinstance(name, str)]
 
 
-def _exact_match(value: object, title: str, system_id: int) -> dict[str, object] | None:
+def _media_system(game: dict[str, object], system_id: int) -> int | None:
+    assigned = _required_id(_object(game.get("systeme")).get("id"))
+    if assigned == system_id or (system_id == SYSTEM_IDS["arcade"] and assigned in ARCADE_SYSTEMS):
+        return assigned
+    return None
+
+
+def _match_game(
+    value: object,
+    title: str,
+    query: str,
+    system_id: int,
+) -> dict[str, object] | None:
     if not isinstance(value, list):
         raise LookupUnavailable("invalid_response")
-    matches: dict[int, dict[str, object]] = {}
+    exact, cleaned, words = _title(title), _title(query), _title_words(query)
+    ranked: dict[int, dict[int, dict[str, object]]] = {}
     for candidate in value:
         game = _object(candidate)
-        if _required_id(_object(game.get("systeme")).get("id")) != system_id:
+        if _media_system(game, system_id) is None:
             continue
-        if any(_title(name) == title for name in _names(game.get("noms"))):
-            matches[_required_id(game.get("id"))] = game
-    if len(matches) > 1:
-        log.info("screenscraper_ambiguous_match")
-    return next(iter(matches.values())) if len(matches) == 1 else None
+        names = [_title(name) for name in _names(game)]
+        if exact in names:
+            rank = 3
+        elif cleaned in names:
+            rank = 2
+        elif words and any(_title_words(name) == words for name in names):
+            rank = 1
+        else:
+            continue
+        ranked.setdefault(rank, {})[_required_id(game.get("id"))] = game
+    if not ranked:
+        return None
+    best = ranked[max(ranked)]
+    if len(best) == 1:
+        return next(iter(best.values()))
+    log.info("screenscraper_ambiguous_match")
+    return None
 
 
 def _media(
@@ -187,21 +250,24 @@ class ScreenScraper:
     async def _request(
         self, endpoint: str, fields: dict[str, str | int], limit: int
     ) -> bytes | None:
-        self._reserve_request(metadata=limit == MAX_JSON_BYTES)
+        metadata = limit == MAX_JSON_BYTES
+        self._reserve_request(metadata=metadata)
+        timeout = METADATA_TIMEOUT if metadata else MEDIA_TIMEOUT
         try:
             async with (
-                asyncio.timeout(REQUEST_TIMEOUT),
+                asyncio.timeout(timeout),
                 self._client.stream(
                     "GET",
                     API_ROOT + endpoint,
                     params={**self._auth, **fields},
                     headers={"Accept-Encoding": "identity"},
                     follow_redirects=False,
+                    timeout=timeout,
                 ) as response,
             ):
                 status = response.status_code
                 if status == 404:
-                    if limit == MAX_JSON_BYTES and self._remaining_misses is not None:
+                    if metadata and self._remaining_misses is not None:
                         self._remaining_misses -= 1
                     return None
                 if status == 429:
@@ -221,6 +287,9 @@ class ScreenScraper:
                     raise LookupUnavailable(f"http_{status}")
                 if response.headers.get("Content-Encoding", "identity").lower() != "identity":
                     raise LookupUnavailable("invalid_response")
+                if (declared_size := _number(response.headers.get("Content-Length"))) is not None:
+                    if declared_size > limit:
+                        raise LookupUnavailable("response_too_large")
                 content = bytearray()
                 async for chunk in response.aiter_raw():
                     if len(content) + len(chunk) > limit:
@@ -232,12 +301,16 @@ class ScreenScraper:
             raise LookupUnavailable("connection_error") from error
 
     async def _metadata(
-        self, game: GameIdentity, system_id: int, game_id: int | None
+        self,
+        game: GameIdentity,
+        system_id: int,
+        game_id: int | None,
     ) -> dict[str, object] | None:
+        query = catalog_title(game)
         if game_id is None:
             data = await self._request(
                 "jeuRecherche.php",
-                {"output": "json", "systemeid": system_id, "recherche": game.title},
+                {"output": "json", "systemeid": system_id, "recherche": query},
                 MAX_JSON_BYTES,
             )
         else:
@@ -246,14 +319,17 @@ class ScreenScraper:
             )
         if data is None:
             return None
+        if data.lstrip().lower().startswith(b"erreur de login"):
+            self._blocked_until = float("inf")
+            raise LookupUnavailable("credentials_or_client_rejected")
         try:
-            payload = _object(json.loads(data))
+            payload = _object(await asyncio.to_thread(json.loads, data))
         except (ValueError, RecursionError) as error:
             raise LookupUnavailable("invalid_response") from error
         response = _object(payload.get("response"))
         self._observe_quota(response.get("ssuser"))
         if game_id is None:
-            return _exact_match(response.get("jeux"), _title(game.title), system_id)
+            return _match_game(response.get("jeux"), game.title, query, system_id)
         result = _object(response.get("jeu"))
         if _required_id(result.get("id")) != game_id:
             raise LookupUnavailable("invalid_response")
@@ -274,12 +350,13 @@ class ScreenScraper:
             if details is None:
                 return None
             found_id = _required_id(details.get("id"))
-            media_system = _required_id(_object(details.get("systeme")).get("id"))
+            if (media_system := _media_system(details, system_id)) is None:
+                raise LookupUnavailable("mismatched_system")
             for kind, region in _media(details.get("medias", []), regions, priority):
                 name = f"{kind}({region})" if region else kind
                 data = await self._request(
                     "mediaJeu.php",
-                    {"systemeid": media_system, "jeuid": found_id, "media": name},
+                    {"systemeid": media_system, "jeuid": found_id, "media": name, **MEDIA_SIZE},
                     MAX_IMAGE_BYTES,
                 )
                 if data is None or data.strip() == b"NOMEDIA":

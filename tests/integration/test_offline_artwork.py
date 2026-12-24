@@ -52,7 +52,16 @@ def test_screen_scraper_artwork_survives_restart_without_network(
     )
     output = tmp_path / "preview.png"
     args = ["--config", str(config)]
-    show = ["show", "--system", "nes", "--title", "Example", *args]
+    show = [
+        "show",
+        "--system",
+        "nes",
+        "--title",
+        "Example (USA)",
+        "--rom-name",
+        "Example (USA).nes",
+        *args,
+    ]
     image = BytesIO()
     Image.new("RGB", (16, 4), "red").save(image, "PNG")
     calls = []
@@ -101,7 +110,7 @@ def test_screen_scraper_artwork_survives_restart_without_network(
     _offline(show, tmp_path)
     assert Image.open(output).getpixel((64, 16)) == (255, 0, 0)
 
-    local = tmp_path / "artwork/nes/example.png"
+    local = tmp_path / "artwork/nes/example %28usa%29.nes.png"
     local.parent.mkdir(parents=True)
     for color, expected in [("blue", (0, 0, 255)), ("green", (0, 128, 0))]:
         Image.new("RGB", (16, 4), color).save(local)

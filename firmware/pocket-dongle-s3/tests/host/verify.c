@@ -11,7 +11,7 @@
 static const device_config_t config = {.ss_devid = "fake+dev", .ss_devpassword = "fake&pass"};
 const device_config_t *const device_config = &config;
 static const game_t example = {
-    .state = GAME_PLAYING, .system = "arcade", .title = "Galaga & Friends",
+    .state = GAME_PLAYING, .system = "arcade", .title = "Galaga & Friends (Midway, Set 1)",
     .filename = "Galaga & Friends (World).mra",
 };
 static unsigned requests;
@@ -51,22 +51,37 @@ static void save_file(const char *path, const frame_t *frame)
 
 http_result_t http_get(const char *url, size_t limit, bool tls, int timeout_ms)
 {
-    (void)limit;
-    assert(tls && timeout_ms == 5000);
+    bool metadata = strstr(url, "jeuRecherche.php") != NULL;
+    assert(tls && timeout_ms == (metadata ? 18000 : 6000));
+    assert(limit == (metadata ? 6 : 1) * 1024 * 1024);
     assert(strncmp(url, "https://api.screenscraper.fr/api2/", sizeof("https://api.screenscraper.fr/api2/") - 1) == 0);
     assert(strstr(url, "devid=fake%2Bdev") && strstr(url, "devpassword=fake%26pass"));
-    assert(strstr(url, "systemeid=75") && !strstr(url, "ignored.invalid"));
+    assert(strstr(url, metadata ? "systemeid=75" : "systemeid=155"));
+    assert(!strstr(url, "ignored.invalid"));
+    if (!metadata)
+        assert(strstr(url, "maxwidth=512&maxheight=256&outputformat=png"));
     switch (++requests) {
     case 1: {
         assert(strstr(url, "jeuRecherche.php") && strstr(url, "recherche=Galaga%20%26%20Friends"));
-        const char mock[] =
+        const char first[] =
             "{\"response\":{\"ssuser\":{\"maxrequestsperdmin\":\"10\"},\"jeux\":["
+            "{\"id\":1,\"systeme\":{\"id\":168},\"noms\":{\"us\":\"Galaga & Friends\"},"
+            "\"ignored\":\"";
+        const char last[] =
+            "\"},"
             "{\"id\":1,\"systeme\":{\"id\":3},\"noms\":{\"us\":\"Galaga & Friends\"}},"
-            "{\"id\":2,\"systeme\":{\"id\":75},\"noms\":{\"us\":\"Galaga  & Friends  \"},"
+            "{\"id\":2,\"systeme\":{\"id\":155},\"noms\":{\"us\":\"Galaga  & Friends  \"},"
             "\"medias\":[{\"type\":\"marquee\"},"
             "{\"type\":\"wheel\",\"region\":\"jp\",\"url\":\"https://ignored.invalid/pic\"},"
             "{\"type\":\"wheel\",\"region\":\"us\"}]}]}}";
-        return (http_result_t){(uint8_t *)strdup(mock), sizeof(mock) - 1, 200, 0};
+        size_t padding = 2300 * 1024;
+        size_t size = sizeof(first) - 1 + padding + sizeof(last);
+        uint8_t *mock = malloc(size);
+        assert(mock);
+        memcpy(mock, first, sizeof(first) - 1);
+        memset(mock + sizeof(first) - 1, 'x', padding);
+        memcpy(mock + sizeof(first) - 1 + padding, last, sizeof(last));
+        return (http_result_t){mock, size - 1, 200, 0};
     }
     case 2:
         assert(strstr(url, "mediaJeu.php") && strstr(url, "jeuid=2") && strstr(url, "media=wheel%28jp%29"));

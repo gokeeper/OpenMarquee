@@ -142,23 +142,40 @@ static unsigned sample_channel(const raster_t *image, unsigned x, unsigned y, un
     return image->channels == 4 ? (pixel[channel] * pixel[3] + 127) / 255 : pixel[channel];
 }
 
-static void fit(const raster_t *image, uint8_t *rgb)
+static bool fit(const raster_t *image, uint8_t *rgb)
 {
+    unsigned min_x = 0, min_y = 0, max_x = image->width, max_y = image->height;
+    if (image->channels == 4) {
+        min_x = image->width;
+        min_y = image->height;
+        max_x = max_y = 0;
+        for (unsigned y = 0; y < image->height; ++y) {
+            for (unsigned x = 0; x < image->width; ++x) {
+                if (!image->pixels[4 * (y * image->width + x) + 3]) continue;
+                if (x < min_x) min_x = x;
+                if (x >= max_x) max_x = x + 1;
+                if (y < min_y) min_y = y;
+                if (y >= max_y) max_y = y + 1;
+            }
+        }
+        if (!max_x) return false;
+    }
+    unsigned art_width = max_x - min_x, art_height = max_y - min_y;
     unsigned width = FRAME_WIDTH, height = FRAME_HEIGHT;
-    if (image->width * height > image->height * width) height = image->height * width / image->width;
-    else width = image->width * height / image->height;
+    if (art_width * height > art_height * width) height = art_height * width / art_width;
+    else width = art_width * height / art_height;
     if (!width) width = 1;
     if (!height) height = 1;
     unsigned left = (FRAME_WIDTH - width) / 2, top = (FRAME_HEIGHT - height) / 2;
 
     // Use a bounded area average and composite transparent pixels on black.
     for (unsigned y = 0; y < height; ++y) {
-        unsigned sy = y * image->height / height;
-        unsigned ey = (y + 1) * image->height / height;
+        unsigned sy = min_y + y * art_height / height;
+        unsigned ey = min_y + (y + 1) * art_height / height;
         if (sy == ey) ++ey;
         for (unsigned x = 0; x < width; ++x) {
-            unsigned sx = x * image->width / width;
-            unsigned ex = (x + 1) * image->width / width;
+            unsigned sx = min_x + x * art_width / width;
+            unsigned ex = min_x + (x + 1) * art_width / width;
             if (sx == ex) ++ex;
             uint8_t *pixel = rgb + ((top + y) * FRAME_WIDTH + left + x) * 3;
             for (unsigned channel = 0; channel < 3; ++channel) {
@@ -170,6 +187,7 @@ static void fit(const raster_t *image, uint8_t *rgb)
             }
         }
     }
+    return true;
 }
 
 bool artwork_render(frame_t *frame, const ss_image_t *image)
@@ -182,11 +200,7 @@ bool artwork_render(frame_t *frame, const ss_image_t *image)
         decoded = jpeg_decode(image->data, image->length, &raster);
     if (!decoded) return false;
     uint8_t *rgb = heap_caps_calloc(1, RGB_SIZE, MALLOC_CAP_SPIRAM);
-    bool ok = false;
-    if (rgb) {
-        fit(&raster, rgb);
-        ok = encode(frame, rgb);
-    }
+    bool ok = rgb && fit(&raster, rgb) && encode(frame, rgb);
     free(rgb);
     free(raster.pixels);
     return ok;

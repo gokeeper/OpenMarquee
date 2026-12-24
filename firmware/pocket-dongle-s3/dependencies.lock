@@ -37,6 +37,16 @@ dependencies:
     source:
       type: idf
     version: 5.4.4
+  jef-sure/mjson:
+    component_hash: 82d83b445d6edc0a7a1b7d832eaee96bf83a0246c19684cc225dfe79f405b768
+    dependencies:
+    - name: idf
+      require: private
+      version: '*'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 0.0.2
   skuodi/libssh2_esp:
     component_hash: d3a77203c7a8978869ffc43a148f687c6165ec27b1c01caae0ccceaaa281fcca
     dependencies: []
@@ -48,7 +58,8 @@ direct_dependencies:
 - espressif/esp_jpeg
 - espressif/libpng
 - idf
+- jef-sure/mjson
 - skuodi/libssh2_esp
-manifest_hash: 671594d5a76ac58b088ef0b6bac7ba340b787e260e99c3984075b4d651a56d54
+manifest_hash: 8fb965367925817f8b50fd978e936beb6d33f33e28eb1d2ddcfbf112381a454a
 target: esp32s3
 version: 2.0.0

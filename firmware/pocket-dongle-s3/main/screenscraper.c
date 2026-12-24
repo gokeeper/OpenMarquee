@@ -6,11 +6,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #define API_ROOT "https://api.screenscraper.fr/api2/"
 #define SECOND_US INT64_C(1000000)
 
-enum { REQUEST_BUDGET = 30, MAX_METADATA = 768 * 1024, MAX_MEDIA = 1024 * 1024 };
+enum { REQUEST_BUDGET = 30, MAX_METADATA = 6 * 1024 * 1024, MAX_MEDIA = 1024 * 1024 };
 static int64_t requests[REQUEST_BUDGET];
 static unsigned request_count, request_head;
 static int64_t blocked_until;
@@ -68,14 +69,15 @@ static http_result_t request(const char *endpoint, int system, const char *key, 
     if (!url) return (http_result_t){0};
     char *end = url + sprintf(url, API_ROOT "%s?softname=OpenMarquee&systemeid=%d", endpoint, system);
     if (metadata) end += sprintf(end, "&output=json");
-    else end += sprintf(end, "&jeuid=%d", media_game);
+    else end += sprintf(end, "&jeuid=%d&maxwidth=512&maxheight=256&outputformat=png", media_game);
     for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i) {
         if (!*values[i]) continue;
         end += sprintf(end, "&%s=", names[i]);
         end = encode(end, values[i]);
     }
 
-    http_result_t response = http_get(url, metadata ? MAX_METADATA : MAX_MEDIA, true, 5000);
+    http_result_t response = http_get(url, metadata ? MAX_METADATA : MAX_MEDIA, true,
+                                     metadata ? 18000 : 6000);
     free(url);
 
     switch (response.status) {
@@ -111,9 +113,17 @@ ss_status_t screenscraper_lookup(const game_t *game, int64_t now, ss_image_t *im
     int system = ss_system_id(game->system);
     if (!system || !*device_config->ss_devid || !*device_config->ss_devpassword) return SS_UNAVAILABLE;
 
-    http_result_t response = request("jeuRecherche.php", system, "recherche", game->title, 0, now);
+    char query[sizeof(game->title)];
+    ss_search_title(game->title, system, query, sizeof(query));
+    http_result_t response = request("jeuRecherche.php", system, "recherche", query, 0, now);
     if (!response.data) return response.status == 404 ? SS_MISS : SS_UNAVAILABLE;
-    ss_match_t match = ss_metadata((const char *)response.data, response.length, game->title, system);
+    if (strncasecmp((const char *)response.data, "Erreur de login", 15) == 0) {
+        blocked_until = INT64_MAX;
+        free(response.data);
+        return SS_UNAVAILABLE;
+    }
+    ss_match_t match = ss_metadata((const char *)response.data, response.length, game->title, query,
+                                  system);
     free(response.data);
     if (match.per_minute > 0 && match.per_minute < REQUEST_BUDGET) per_minute = match.per_minute;
     if (match.daily_remaining >= 0) daily_remaining = match.daily_remaining;
@@ -123,7 +133,7 @@ ss_status_t screenscraper_lookup(const game_t *game, int64_t now, ss_image_t *im
         if (!(match.media & (1u << i))) continue;
         if (!current(context)) return SS_UNAVAILABLE;
         const char *media = ss_media_names[i];
-        response = request("mediaJeu.php", system, "media", media, match.game_id, now);
+        response = request("mediaJeu.php", match.system_id, "media", media, match.game_id, now);
         if (response.status == 404) continue;
         if (!response.data) return SS_UNAVAILABLE;
         if (response.length == 7 && memcmp(response.data, "NOMEDIA", 7) == 0) {

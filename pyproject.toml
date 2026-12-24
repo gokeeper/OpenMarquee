@@ -25,6 +25,9 @@ openmarquee = "openmarquee.cli:main"
 where = ["src"]
 namespaces = false
 
+[tool.setuptools.package-data]
+"openmarquee.artwork" = ["screenscraper-arcade-systems.txt"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
