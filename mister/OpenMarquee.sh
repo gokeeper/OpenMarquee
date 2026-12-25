@@ -40,13 +40,30 @@ ports() {
 
 reply() {
     local line deadline=$((SECONDS + 3))
-    while (( SECONDS < deadline )) && IFS= read -r -t 2 -u 3 line; do
+    while (( SECONDS < deadline )) && IFS= read -r -t "${2:-2}" -u 3 line; do
         case ${line%$'\r'} in
             "OM1 $1") return 0 ;;
-            "OM1 DISABLED") echo "Configure the dongle for USB and reboot it." >&2; return 1 ;;
-            "OM1 INVALID") echo "Dongle rejected the snapshot." >&2; return 1 ;;
+            "OM1 DISABLED") echo "Configure the dongle for USB and reboot it." >&2; return 2 ;;
+            "OM1 INVALID"|"Command too long or contains a control character.")
+                # A truncated line may finish just before a fresh handshake.
+                if [[ $1 == OK ]]; then return 1; fi ;;
         esac
     done
+    return 1
+}
+
+send_snapshot() {
+    local attempt
+    for attempt in 1 2 3 4; do
+        if (( attempt > 1 )); then
+            # Terminate any partial line and drain late ACKs up to READY.
+            printf '\nOM1?\n' >&3 && reply READY || return 1
+        fi
+        # Sample again on retry so a game change cannot replay a stale frame.
+        frame | timeout 3 cat >&3 || return 1
+        if reply OK 1; then return 0; elif [[ $? == 2 ]]; then return 1; fi
+    done
+    echo "Dongle did not acknowledge the MiSTer snapshot." >&2
     return 1
 }
 
@@ -59,8 +76,7 @@ stream() (
     printf '\nOM1?\n' >&3 && reply READY || return 1
     echo "OpenMarquee connected on $port"
     while :; do
-        frame | timeout 3 cat >&3 || return 1
-        reply OK || return 1
+        send_snapshot || return 1
         ((sent += 1))
         if [[ $mode == --once && $sent == 2 ]]; then
             echo "Dongle acknowledged two MiSTer snapshots."

@@ -163,6 +163,15 @@ def check_serial(env: dict[str, str], frame: bytes, enabled: bool) -> None:
                 expect(b"\nOM1?\n")
                 if enabled:
                     os.write(master, b"boot messages\r\nOM1 READY\r\n")
+                    expect(frame)
+                    os.write(master, b"Command too long or contains a control character.\r\n")
+                    expect(b"\nOM1?\n")
+                    # A late acknowledgment must not count toward the two fresh samples.
+                    os.write(master, b"OM1 OK\r\nOM1 READY\r\n")
+                    expect(frame)
+                    os.write(master, b"OM1 INVALID\r\n")
+                    expect(b"\nOM1?\n")
+                    os.write(master, b"OM1 READY\r\n")
                     for _ in range(2):
                         expect(frame)
                         os.write(master, b"OM1 OK\r\n")
