@@ -18,10 +18,13 @@ typedef struct {
     char ss_devid[129], ss_devpassword[129], ss_user[129], ss_password[129];
     uint8_t panel_address[6];
     bool panel_set;
+    // Version 1 stored zero-filled tail padding here.
+    uint8_t downloads_paused;
 } device_config_t;
 
 extern const device_config_t *const device_config;
 
 esp_err_t config_load(void);
+bool parse_panel_address(const char *value, uint8_t address[6]);
 bool config_apply(const cJSON *patch);
 esp_err_t config_clear(void);

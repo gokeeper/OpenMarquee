@@ -1,8 +1,9 @@
 idf_component_register(
     SRCS app.c artwork.c board.c config.c font.c http.c mister.c mister_parse.c mister_usb.c
-         panel.c panel_protocol.c screenscraper.c screenscraper_parse.c
+         panel.c panel_protocol.c screenscraper.c screenscraper_parse.c portal.c
+    EMBED_TXTFILES setup.html
     INCLUDE_DIRS "."
-    PRIV_REQUIRES bt esp_driver_gpio esp_driver_spi esp_driver_sdspi
+    PRIV_REQUIRES bt esp_driver_gpio esp_driver_spi esp_driver_sdspi esp_http_server mdns
                   esp_driver_usb_serial_jtag esp_app_format esp_event esp_http_client esp_netif
                   esp_psram esp_timer esp_wifi fatfs json mbedtls nvs_flash sdmmc spi_flash)
 

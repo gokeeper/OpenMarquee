@@ -6,6 +6,7 @@
 #include "mister.h"
 #include "mister_usb.h"
 #include "panel.h"
+#include "portal.h"
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -44,7 +45,8 @@ static const char *const source_labels[] = {
     "MISTER: WAITING FOR WIFI", "MISTER: UNREACHABLE", "MISTER: WAITING FOR GAME",
     "MISTER: MENU", "MISTER: PLAYING", "MISTER: WAITING FOR USB",
 };
-static bool diagnostic, lcd_ok, sd_ok, usb_ok, usb_driver;
+static bool diagnostic, lcd_ok, usb_ok, usb_driver;
+static _Atomic bool sd_ok;
 static _Atomic int wifi_state, scan_result = SCAN_RUNNING, source_state, panel_state, art_state;
 static _Atomic int wifi_reason;
 static _Atomic unsigned active_generation;
@@ -85,7 +87,6 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t event, void *da
 
 static esp_err_t wifi_init(void)
 {
-    if (!*device_config->wifi_ssid) return ESP_OK;
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "netif");
     ESP_RETURN_ON_ERROR(esp_event_loop_create_default(), TAG, "event loop");
@@ -106,8 +107,11 @@ static esp_err_t wifi_init(void)
     memcpy(config.sta.password, device_config->wifi_password, strlen(device_config->wifi_password));
     ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), TAG, "Wi-Fi station");
     ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_STA, &config), TAG, "Wi-Fi config");
+    ESP_RETURN_ON_ERROR(portal_prepare(diagnostic && !device_config->panel_set &&
+                                       !*device_config->wifi_ssid), TAG, "setup Wi-Fi");
     ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "Wi-Fi start");
-    if (*device_config->ss_devid) {
+    if (!*device_config->wifi_ssid) return ESP_OK;
+    if (*device_config->ss_devid && !device_config->downloads_paused) {
         esp_sntp_config_t clock = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
         esp_err_t error = esp_netif_sntp_init(&clock);
         if (error != ESP_OK) ESP_LOGW(TAG, "Could not start SNTP (%s)", esp_err_to_name(error));
@@ -118,13 +122,14 @@ static esp_err_t wifi_init(void)
 
 static void wifi_service(void)
 {
+    if (!*device_config->wifi_ssid) return;
     static int64_t retry_at, join_until;
     const int64_t now = esp_timer_get_time();
     if (wifi_state == WIFI_JOINING && now >= join_until) {
         esp_wifi_disconnect();
         wifi_state = WIFI_RETRY;
     }
-    if (wifi_state == WIFI_RETRY && now >= retry_at) {
+    if (wifi_state == WIFI_RETRY && !portal_hotspot() && now >= retry_at) {
         retry_at = now + SECONDS(5);
         join_until = now + SECONDS(25);
         wifi_state = WIFI_JOINING;
@@ -157,37 +162,102 @@ static void publish_frame(const artwork_job_t *job, const frame_t *frame, int st
     xSemaphoreGive(display_lock);
 }
 
+// The same task owns NimBLE for normal display, setup scans and test frames.
+enum { JOB_IDLE, JOB_SCAN, JOB_TEST };
+static _Atomic int panel_job;
+static uint8_t test_address[6];
+static panel_candidate_t *candidates;
+static SemaphoreHandle_t panel_lock;
+static const char *panel_result = "idle";
+
+bool app_panel_request(const uint8_t *address)
+{
+    if (!panel_worker || !panel_lock || !candidates) return false;
+    xSemaphoreTake(panel_lock, portMAX_DELAY);
+    bool available = panel_job == JOB_IDLE;
+    bool already_scanning = !address && panel_job == JOB_SCAN;
+    if (available) {
+        if (address) memcpy(test_address, address, sizeof(test_address));
+        else scan_result = SCAN_RUNNING;
+        panel_result = address ? "testing" : "scanning";
+        panel_job = address ? JOB_TEST : JOB_SCAN;
+        xTaskNotifyGive(panel_worker);
+    }
+    xSemaphoreGive(panel_lock);
+    return available || already_scanning;
+}
+
+void app_panel_results(cJSON *status)
+{
+    if (!panel_lock) return;
+    xSemaphoreTake(panel_lock, portMAX_DELAY);
+    cJSON_AddStringToObject(status, "job", panel_result);
+    cJSON *list = cJSON_AddArrayToObject(status, "devices");
+    if (panel_job != JOB_SCAN) {
+        for (int i = 0; i < scan_result; ++i) {
+            cJSON *entry = cJSON_CreateObject();
+            cJSON_AddStringToObject(entry, "name", candidates[i].name);
+            cJSON_AddStringToObject(entry, "address", candidates[i].address);
+            cJSON_AddNumberToObject(entry, "rssi", candidates[i].rssi);
+            cJSON_AddItemToArray(list, entry);
+        }
+    }
+    xSemaphoreGive(panel_lock);
+}
+
+static void panel_setup_job(frame_t *frame)
+{
+    const char *result;
+    panel_disconnect();
+    if (panel_job == JOB_SCAN) {
+        puts("BLE scan started (5 seconds)");
+        int found = panel_scan(candidates);
+        scan_result = found;
+        if (found < 0) puts("BLE FAIL. Scan did not complete.");
+        else printf("BLE %s. %d candidate(s).\n", found ? "PASS" : "NO DEVICES", found);
+        result = found < 0 ? "scan_failed" : "scanned";
+    } else {
+        static const game_t sample = {.title = "OPENMARQUEE", .system = "arcade"};
+        bool sent = artwork_title(frame, &sample) && panel_connect(test_address) &&
+                    panel_send(frame->png, frame->length);
+        result = sent ? "sent" : "test_failed";
+        if (sent) vTaskDelay(pdMS_TO_TICKS(2500));
+        panel_disconnect();
+    }
+    xSemaphoreTake(panel_lock, portMAX_DELAY);
+    panel_result = result;
+    panel_job = JOB_IDLE;
+    xSemaphoreGive(panel_lock);
+}
+
 static void panel_task(void *unused)
 {
     (void)unused;
-    if (diagnostic) {
-        do {
-            scan_result = SCAN_RUNNING;
-            puts("BLE scan started (5 seconds)");
-            int found = panel_scan();
-            scan_result = found;
-            if (found < 0) puts("BLE FAIL. Scan did not complete.");
-            else printf("BLE %s. %d candidate(s).\n", found ? "PASS" : "NO DEVICES", found);
-        } while (ulTaskNotifyTake(pdTRUE, portMAX_DELAY));
-        vTaskDelete(NULL);
-    }
-
     frame_t *send_frame = heap_caps_malloc(sizeof(*send_frame), MALLOC_CAP_SPIRAM);
     if (!send_frame) {
         panel_state = PANEL_ERROR;
+        panel_worker = NULL;
         vTaskDelete(NULL);
         return;
     }
 
     unsigned delay = 1;
     while (true) {
+        if (panel_job != JOB_IDLE) {
+            panel_setup_job(send_frame);
+            delay = 1;
+        }
+        if (diagnostic || !device_config->panel_set) {
+            ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+            continue;
+        }
         panel_state = PANEL_CONNECTING;
         panel_disconnect();
         if (panel_connect(device_config->panel_address)) {
             panel_state = PANEL_READY;
             delay = 1;
             unsigned sent = 0;
-            while (panel_connected()) {
+            while (panel_connected() && panel_job == JOB_IDLE) {
                 unsigned revision = take_frame(send_frame, sent);
                 if (revision) {
                     if (!panel_send(send_frame->png, send_frame->length)) {
@@ -202,7 +272,7 @@ static void panel_task(void *unused)
         }
         panel_state = PANEL_RETRY;
         panel_disconnect();
-        vTaskDelay(pdMS_TO_TICKS(delay * 1000));
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(delay * 1000));
         if (delay < 16) delay *= 2;
     }
 }
@@ -241,7 +311,7 @@ static void artwork_task(void *unused)
         }
         int64_t now = esp_timer_get_time();
         if (!job.generation || !still_current(&job) || now < retry_at || wifi_state != WIFI_ONLINE ||
-            !*device_config->ss_devid || time(NULL) < 1704067200) continue;
+            device_config->downloads_paused || !*device_config->ss_devid || time(NULL) < 1704067200) continue;
 
         artwork_info_t info;
         ss_status_t result = screenscraper_lookup(&job.game, frame, &info, still_current, &job);
@@ -341,7 +411,9 @@ static void screen_update(void)
     }
     snprintf(content[0], sizeof(content[0]), "OPENMARQUEE %s", diagnostic ? "DIAG" : "");
     colors[0] = LCD_MUTED;
-    if (diagnostic) {
+    if (portal_screen(content)) {
+        colors[2] = LCD_GOOD;
+    } else if (diagnostic) {
         snprintf(content[1], sizeof(content[1]), "LCD: DRAW PASS");
         snprintf(content[2], sizeof(content[2]), "SD: %s", sd_ok ? "PASS" : "FAIL");
         snprintf(content[3], sizeof(content[3]), "USB: %s", usb_ok ? "PASS" : usb_driver ? "SEND STATUS" : "FAIL");
@@ -417,6 +489,7 @@ static void serial_status(void)
         const char *status = screenscraper_status();
         if (art_state == ART_CACHE) status = "SD cache";
         else if (art_state == ART_LIVE) status = "artwork rendered";
+        else if (device_config->downloads_paused) status = "disabled";
         else if (!*device_config->ss_devid) status = "credentials missing";
         else if (wifi_state != WIFI_ONLINE) status = "waiting for Wi-Fi";
         else if (time(NULL) < 1704067200) status = "waiting for clock sync (NTP)";
@@ -453,7 +526,9 @@ static void command(char *line)
     } else if (strcmp(line, "status") == 0) {
         serial_status();
     } else if (strcmp(line, "scan") == 0 && diagnostic && panel_worker) {
-        xTaskNotifyGive(panel_worker);
+        app_panel_request(NULL);
+    } else if (strcmp(line, "setup") == 0) {
+        portal_open();
     } else if (strcmp(line, "sd") == 0 && diagnostic) {
         sd_test();
     } else if (strncmp(line, "config ", 7) == 0) {
@@ -470,7 +545,7 @@ static void command(char *line)
         vTaskDelay(pdMS_TO_TICKS(100));
         esp_restart();
     } else {
-        puts("Commands: status | scan | sd | config {JSON} | clear | reboot");
+        puts("Commands: status | setup | scan | sd | config {JSON} | clear | reboot");
     }
     memset(usb_line, 0, line_capacity);
 }
@@ -557,21 +632,55 @@ void app_main(void)
             ESP_LOGE(TAG, "Could not start standalone workers");
         }
     }
-    if (tasks_ready && (diagnostic || device_config->panel_set)) {
-        if (panel_init() != ESP_OK ||
-            xTaskCreate(panel_task, "ipixel", 5000, NULL, 4, &panel_worker) != pdPASS) {
+    if (tasks_ready) {
+        panel_lock = xSemaphoreCreateMutex();
+        candidates = heap_caps_calloc(MAX_SCAN_DEVICES, sizeof(*candidates), MALLOC_CAP_SPIRAM);
+        if (!panel_lock || !candidates || panel_init() != ESP_OK ||
+            xTaskCreate(panel_task, "ipixel", 8192, NULL, 4, &panel_worker) != pdPASS) {
             scan_result = SCAN_FAILED;
             panel_state = PANEL_ERROR;
             ESP_LOGE(TAG, "Could not start BLE worker");
         }
     }
 
+    if (diagnostic) app_panel_request(NULL);
+    if (wifi_state != WIFI_ERROR && portal_start() != ESP_OK)
+        ESP_LOGW(TAG, "Web setup unavailable");
     puts("OpenMarquee ready. Send status or help over USB.");
     for (;;) {
+        portal_poll();
         wifi_service();
         check_usb_timeout(esp_timer_get_time());
         if (lcd_initialized && (diagnostic || display_lock)) screen_update();
         if (usb_driver) serial_poll();
         else vTaskDelay(pdMS_TO_TICKS(100));
     }
+}
+
+bool app_preview(frame_t *frame)
+{
+    return latest_frame && display_lock && take_frame(frame, 0) != 0;
+}
+
+void app_status(cJSON *status)
+{
+    static const char *const panel[] = {
+        "Not set", "Connecting", "Connected", "Acknowledged", "Retrying", "Unavailable",
+    };
+    static const char *const art[] = {"Waiting", "Title", "SD cache", "ScreenScraper"};
+    int source = source_state;
+    cJSON_AddStringToObject(status, "version", esp_app_get_description()->version);
+    cJSON_AddStringToObject(status, "wifi", wifi_label() + 6);
+    cJSON_AddStringToObject(status, "mister", diagnostic ? "SETUP" : source_labels[source] + 8);
+    cJSON_AddStringToObject(status, "panel", panel[panel_state]);
+    cJSON_AddBoolToObject(status, "sd", sd_ok);
+    if (display_lock) {
+        xSemaphoreTake(display_lock, portMAX_DELAY);
+        cJSON_AddStringToObject(status, "game", source == SOURCE_GAME ? display_title : "");
+        cJSON_AddNumberToObject(status, "revision", latest_revision);
+        cJSON_AddStringToObject(status, "art", art[art_state]);
+        xSemaphoreGive(display_lock);
+    }
+    cJSON_AddStringToObject(status, "scraper", *device_config->ss_devid && !device_config->downloads_paused ?
+                            screenscraper_status() : "Disabled");
 }

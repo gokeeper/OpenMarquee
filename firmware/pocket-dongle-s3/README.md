@@ -1,6 +1,6 @@
 # Pocket-Dongle-S3 N16R8
 
-This ESP-IDF firmware starts in diagnostics mode with empty settings. It checks the onboard 0.96-inch ST7735 LCD, microSD, USB Serial/JTAG, 2.4 GHz Wi-Fi and BLE scanning. Setting a MiSTer source enables standalone mode.
+Use the [phone setup page](#phone-setup) to choose a panel and MiSTer source. With empty settings the dongle also runs diagnostics for the onboard LCD, microSD, USB and Bluetooth. Serial setup remains available.
 
 ## Build and flash
 
@@ -24,13 +24,13 @@ Use `pocket-dongle-s3-gnpe-full.bin` in the flash command if you have the altern
 
 Close the serial monitor first. Both OpenMarquee N16R8 builds use the factory app partition at **0x10000** and store settings below it. To preserve Wi-Fi, SSH, panel and ScreenScraper settings, write only the application binary at that offset. Use the matching LCD profile. Do not erase the flash or use a merged `*-full.bin` for this procedure.
 
-From this directory in an ESP-IDF shell, build and flash the app, then open the monitor. Send `status` to confirm the firmware version.
+For the first web-enabled update on a standard GPIO 10–14 board, use a fresh build directory and SDK configuration. This picks up the larger HTTP header and socket limits. The SDK configuration is a build file on your computer. Your saved device settings remain on the dongle. Run from this directory in an ESP-IDF shell.
 
 ```sh
-idf.py -p /dev/ttyACM0 -b 115200 app-flash monitor
+idf.py -B build/web -D SDKCONFIG="$PWD/build/web/sdkconfig" -p /dev/ttyACM0 -b 115200 app-flash
 ```
 
-For an already built application binary, use esptool directly.
+If you use custom pins, retain your existing hardware profile. In `idf.py menuconfig`, set `HTTPD_MAX_REQ_HDR_LEN` to 2048 and `LWIP_MAX_SOCKETS` to 16, then run `idf.py -p /dev/ttyACM0 -b 115200 app-flash`. For an already built application binary, use esptool directly.
 
 ```sh
 esptool --chip esp32s3 --port /dev/ttyACM0 --baud 115200 write_flash 0x10000 build/openmarquee-pocket-dongle-s3.bin
@@ -39,9 +39,26 @@ esptool --chip esp32s3 --port /dev/ttyACM0 --baud 115200 verify_flash 0x10000 bu
 
 Replace `/dev/ttyACM0` with the dongle’s USB serial port. If it fails to enumerate, hold BOOT while plugging in or resetting the dongle. Open the monitor at 115200 and send each command followed by Enter.
 
+## Phone setup
+
+**Already configured** — Tap BOOT while the firmware is running. For one minute the LCD shows the local IP address and access code. On the same trusted Wi-Fi, open [openmarquee.local](http://openmarquee.local) or the address shown on the LCD. Enter the code. If your network isolates Wi-Fi clients, use the hotspot instead.
+
+**New dongle or unavailable Wi-Fi** — The first boot opens a WPA2 hotspot. To reopen it, hold BOOT for five seconds while the dongle is running, then release it. The serial command `setup` also opens the hotspot.
+
+1. Join **OpenMarquee-Setup** with the uppercase password on the LCD. Stay connected if your phone reports no internet.
+2. Open [192.168.4.1](http://192.168.4.1) in a browser. Enter the same password as the LCD code.
+3. Close the iPixel phone app. Choose **Scan Bluetooth**, select the LED panel, then choose **Test display**. The test temporarily takes over the panel and shows OPENMARQUEE.
+4. Select a 2.4 GHz network if you want downloads or a network game source. USB is the default for new installations and still needs the [MiSTer helper](#direct-mister-usb). SSH and Monitor are available under **MiSTer connection**.
+5. Under **ScreenScraper**, use the developer ID and standard password for new artwork. Blank saved credentials are preserved. Turning downloads off keeps the credentials and cached images.
+6. Select **Save & reboot**. Rejoin your normal Wi-Fi after the hotspot closes. To see the current game, last frame, panel status and SD usage, tap BOOT again and open **Live status**.
+
+The hotspot and local access window expire after 15 minutes. Codes change on reboot. The page is served locally over HTTP, so use the hotspot or a trusted network and keep port 80 private. The firmware does not return stored passwords, private keys or ScreenScraper credentials to the page. Settings are stored in unencrypted NVS.
+
 ## Board bring-up checklist
 
-1. Insert a FAT32 microSD card and initially leave the marquee panel unplugged.
+For a web setup bench test, open the hotspot and verify that a wrong code is rejected. Select the panel and test the display. After saving, tap BOOT, connect over your network, and check the live preview. Confirm that changing the game source leaves the saved Wi-Fi and artwork settings intact. To run the browser checks without hardware, use `python tests/portal.py` in an environment with Playwright and Chromium installed.
+
+1. Insert a FAT32 microSD card and initially leave the marquee panel unplugged. The hotspot instructions take priority on the LCD for the first 15 minutes. Serial diagnostics are available immediately.
 2. Send `status`. The console reports the chip revision, flash and PSRAM sizes, and configured pins. Check the dongle label or PCB revision separately. Confirm the LCD shows legible text and red, green, blue and white bars across the bottom. `LCD: DRAW PASS` reports the SPI write result. `USB: PASS` confirms the dongle has received a command.
 3. Confirm `SD: PASS`. The firmware creates a temporary file, syncs it, checks every byte on readback, and removes it. Send `sd` in diagnostics mode to rerun the test.
 4. Send `config {"wifi_ssid":"Your 2.4 GHz SSID","wifi_password":"Your password"}` followed by `reboot`. Use an empty password for an open network. Confirm `WIFI: PASS` and an assigned IP address on serial.
@@ -56,7 +73,7 @@ Replace `/dev/ttyACM0` with the dongle’s USB serial port. If it fails to enume
 
 The default LCD profile uses a 160×80 landscape window at column 1 and row 26, with BGR and inversion for the IPS panel. Some boards wire the backlight directly to power. Use **Pocket-Dongle-S3 hardware** in `idf.py menuconfig` to select the alternate LCD map or adjust the backlight, window, color order, and SD pins. For a hardwired backlight, set its GPIO to `-1`. The default profile passed the [physical bench test](../../docs/progress.md#physical-bench-test). The alternate GNPE map still needs hardware confirmation. [GPIO 10–14 board project](https://github.com/ouor/pocket-dongle-s3-0.96) · [GNPE LCD project](https://github.com/bcarroll/usbDisplay) · [GPIO 38 board configuration](https://github.com/ffrafat/t-dongle-lcd-esp32-s3)
 
-## Standalone setup
+## Serial setup
 
 The console accepts one `config {JSON}` update per line. Each update merges with stored settings in flash NVS and applies on `reboot`. The firmware does not echo secrets or include them in `status`. The factory build uses unencrypted NVS. Use `clear` and then `reboot` to remove provisioned settings. Use `config {"source":"none"}` followed by `reboot` to return to diagnostics while keeping Wi-Fi setup.
 

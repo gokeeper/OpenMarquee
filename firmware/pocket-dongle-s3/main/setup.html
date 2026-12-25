@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenMarquee · Pocket-Dongle-S3</title>
+<style>
+:root{color-scheme:dark;--bg:#101315;--ink:#f2f4ef;--muted:#a5b2b8;--line:#343b40;--gold:#ffbc52;--mint:#6fe1be}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+main,header{width:min(950px,92%);margin:auto}
+header,.row,summary,.pair,nav{display:flex;align-items:center;gap:12px}
+header,.pair,summary{justify-content:space-between}
+header{height:72px;border-bottom:1px solid var(--line);margin-bottom:24px}
+header strong{font-size:20px;letter-spacing:-.7px}
+header svg{height:28px;width:32px;color:var(--gold)}
+small,.tag,dt{font:12px/1.5 ui-monospace,monospace;letter-spacing:.05em;color:var(--muted)}
+.tag{text-transform:uppercase;font-weight:bold;color:var(--gold);letter-spacing:.12em}
+h1,h2,p,dl,dd{margin:0}
+h1{font-size:26px;letter-spacing:-.8px;line-height:1.2;margin:10px 0}
+h2,summary{font-size:18px;font-weight:650;letter-spacing:-.4px}
+p{font-size:14px;color:var(--muted);margin:6px 0 14px}
+hr{border:0;border-top:1px solid var(--line);margin:18px 0}
+button,input,textarea,select{font:inherit;border-radius:9px;padding:11px 13px;border:1px solid #465057;min-width:0;color:inherit}
+input,textarea,select{display:block;width:100%;background:#111619;margin:6px 0 12px}
+input:focus,button:focus-visible,select:focus,summary:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+button,summary{cursor:pointer}
+button{font-size:14px;font-weight:650;background:#293135;min-height:44px}
+button:hover{filter:brightness(1.13)}
+button:disabled{opacity:.55;cursor:wait}
+label{font-size:14px;font-weight:550;display:block}
+label input,label select,textarea{font-weight:400;font-size:16px}
+input[type=checkbox]{width:19px;height:19px;accent-color:var(--gold);margin:0;flex-shrink:0}
+button.primary{background:var(--gold);color:#221709;border:none;width:100%;font-size:16px;min-height:48px}
+.card,details{border:1px solid var(--line);border-radius:16px;background:#1a1f22;padding:20px;margin-bottom:14px}
+#gate,#done{max-width:430px;margin:7vh auto}
+#gate canvas{width:100%;display:block;margin-bottom:22px}
+#code{letter-spacing:.12em;text-transform:uppercase;font-family:monospace}
+#dashboard{display:grid;grid-template-columns:minmax(0,.85fr) minmax(0,1.15fr);gap:22px;align-items:start}
+aside{position:sticky;top:18px;min-width:0}
+#preview{aspect-ratio:4/1;margin:16px 0;background:radial-gradient(#20272b 1px,#070809 1.4px) 0 0/4px 4px;border-radius:6px;display:grid;place-items:center;color:var(--muted);font:13px monospace}
+#preview img{width:100%;display:block;image-rendering:pixelated}
+dl div{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-top:12px}
+dd{text-align:right;font-size:14px;overflow-wrap:anywhere;max-width:70%}
+#game{overflow-wrap:anywhere}
+.good{color:var(--mint)}
+.warn{color:#ff9f82}
+[role=status]{margin:10px 0;font-size:14px}
+[role=status]:empty,[hidden],nav,summary::-webkit-details-marker{display:none!important}
+summary{list-style:none}
+summary:after{content:"+";font-size:22px;color:var(--gold)}
+details[open] summary:after{content:"−"}
+details[open] summary{margin-bottom:12px}
+details .pair button{flex:1}
+#display{color:var(--mint)}
+.actions{padding:0 0 24px}
+#bleMsg:empty+select+label,#netMsg:empty+select+label{margin-top:14px}
+@media(max-width:690px){
+ header{height:60px;margin-bottom:14px}
+ main{max-width:520px}
+ #dashboard{display:block}
+ aside{position:static}
+ nav{display:flex!important;border-bottom:1px solid var(--line);margin:0 0 16px}
+ nav button{background:none;flex:1;border:none;border-radius:0;color:var(--muted)}
+ nav button[aria-pressed=true]{color:var(--gold);border-bottom:2px solid}
+ #dashboard.live form,#dashboard:not(.live) aside{display:none}
+ .card,details{padding:16px}
+ #gate{margin:4vh auto}
+}
+</style>
+<header><strong class="row"><svg viewBox="0 0 32 28" fill="currentColor" aria-hidden="true">
+<path d="M0 2h32v24H0zM3 5v18h26V5z" fill-rule="evenodd"/>
+<path d="M6 9h4v4H6zm8 0h4v4h-4zm8 0h4v4h-4zM6 16h4v4H6zm8 0h4v4h-4zm8 0h4v4h-4z"/>
+</svg>OpenMarquee</strong><small id="version">POCKET-S3</small></header>
+<main>
+<form class="card" id="gate">
+<canvas width="600" height="135" aria-hidden="true"></canvas>
+<span class="tag">Device setup</span>
+<h1>Connect to your dongle</h1>
+<p>On the setup hotspot, use the Wi-Fi password shown on the LCD. On your home network, tap BOOT to reveal the access code.</p>
+<label>LCD code<input id="code" autocomplete="off" autocapitalize="characters" required maxlength="12" spellcheck="false"></label>
+<div role="status" class="warn" id="loginError"></div>
+<button class="primary">Connect</button>
+<p>Use a trusted network. This local page uses HTTP. Access expires after 15 minutes.</p>
+</form>
+<section id="dashboard" hidden>
+<nav><button id="edit" aria-pressed="true">Setup</button><button id="live" aria-pressed="false">Live status</button></nav>
+<aside class="card">
+<div class="pair"><span class="tag">Now showing</span><small>128 × 32</small></div>
+<h1 id="game">Waiting for game</h1>
+<div id="preview">No frame yet</div>
+<dl>
+<div><dt>MiSTer</dt><dd id="mister"></dd></div>
+<div><dt>Bluetooth</dt><dd id="display"></dd></div>
+<div><dt>Wi-Fi</dt><dd id="wifi"></dd></div>
+<div><dt>Artwork</dt><dd id="art"></dd></div>
+<div><dt>ScreenScraper</dt><dd id="scraper"></dd></div>
+<div><dt>microSD</dt><dd id="sd"></dd></div>
+<div><dt>Cache files</dt><dd id="cache"></dd></div>
+</dl>
+<div role="status" class="warn" id="connection"></div>
+</aside>
+<form id="settings" autocomplete="off">
+<details open><summary>LED panel</summary>
+<div class="pair"><button type="button" id="ble">Scan Bluetooth</button><button type="button" id="test">Test display</button></div>
+<div id="bleMsg" role="status" class="good"></div>
+<select id="devices" aria-label="Nearby panels" hidden></select>
+<label>Panel address<input id="panel_address" maxlength="17" placeholder="00:11:22:33:44:55" pattern="([a-fA-F0-9]{2}:){5}[a-fA-F0-9]{2}" spellcheck="false"></label>
+<p>Close the iPixel app before scanning. A test shows OPENMARQUEE on the selected panel.</p>
+</details>
+<details open><summary>Wi-Fi</summary>
+<p>Optional for USB with cached artwork. Use 2.4 GHz for new downloads.</p>
+<button type="button" id="scan">Find networks</button>
+<div role="status" id="netMsg"></div>
+<select id="networks" aria-label="Nearby networks" hidden></select>
+<label>Network name<input id="wifi_ssid" maxlength="32" autocapitalize="off" spellcheck="false"></label>
+<label id="passField">Wi-Fi password<input id="wifi_password" type="password" maxlength="64" autocomplete="new-password"></label>
+<label class="row"><input type="checkbox" id="open">Open network (no password)</label>
+</details>
+<details id="sourceCard"><summary>MiSTer connection <small id="sourceName"></small></summary>
+<label>Game source<select id="source"><option value="usb">USB · recommended</option><option value="ssh">SSH</option><option value="monitor">MiSTer Monitor</option></select></label>
+<p id="usb">Run OpenMarquee.sh on MiSTer and connect the dongle to a USB data port. No network login needed.</p>
+<div id="ssh" hidden>
+<label>Host<input id="ssh_host" maxlength="127"></label>
+<label>Port<input id="ssh_port" type="number" min="1" max="65535"></label>
+<label>User<input id="ssh_user" maxlength="64"></label>
+<label>Host key type<select id="ssh_host_key_type"><option value="">Automatic</option><option value="ecdsa">ECDSA</option><option value="rsa">RSA</option></select></label>
+<label>Trusted SHA-256 fingerprint (64 hex digits)<input id="ssh_sha256" maxlength="64" spellcheck="false"></label>
+<label>Sign in with<select id="auth"><option value="password">Password</option><option value="key">RSA private key</option></select></label>
+<label id="pwField">SSH password<input id="ssh_password" type="password" maxlength="128" autocomplete="new-password"></label>
+<label id="keyField" hidden>RSA PEM key<textarea id="ssh_key" maxlength="4095" rows="4" spellcheck="false"></textarea></label>
+</div>
+<label id="monitor" hidden>Monitor base URL<input id="monitor_url" placeholder="http://mister.local:8182" maxlength="255"></label>
+</details>
+<details id="artCard"><summary>ScreenScraper <small id="downloadState"></small></summary>
+<label class="row"><input id="enabled" type="checkbox">Download artwork</label>
+<div id="credentials" hidden>
+<p>Use your standard developer password. Leave saved credentials blank to keep them.</p>
+<label>Developer ID<input id="ss_devid" maxlength="128" autocapitalize="off"></label>
+<label>Developer password<input id="ss_devpassword" type="password" maxlength="128" autocomplete="new-password"></label>
+<label>Account name (optional)<input id="ss_user" maxlength="128" autocapitalize="off"></label>
+<label>Account password<input id="ss_password" type="password" maxlength="128" autocomplete="new-password"></label>
+</div>
+<p id="off">Downloads are off. Saved credentials, SD artwork and game titles are kept.</p>
+</details>
+<div class="actions"><div role="status" class="warn" id="error"></div><button class="primary" id="save">Save &amp; reboot</button></div>
+</form>
+</section>
+<section class="card" id="done" hidden><span class="tag">Settings saved</span><h1>Dongle restarting</h1>
+<p>Check the LCD for connection status. If you used the setup hotspot, rejoin your usual Wi-Fi. Tap BOOT for the new address and code.</p></section>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), value=id=>$(id).value, text=(id,s)=>$(id).textContent=s;
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+let code='', config, timer, revision, imageUrl;
+// Draw a small LED sign locally, including when the phone is offline.
+const ctx=document.querySelector('canvas').getContext('2d');
+ctx.fillStyle='#0b0f11'; ctx.fillRect(0,0,600,135);
+ctx.font='bold 88px monospace'; ctx.fillStyle='#fff'; ctx.fillText('OPEN',39,97); ctx.fillText('SETUP',298,97);
+const pixels=ctx.getImageData(0,0,600,135).data;
+ctx.fillStyle='#0b0f11'; ctx.fillRect(0,0,600,135);
+for(let y=7;y<135;y+=8)for(let x=8;x<600;x+=8){
+  ctx.fillStyle=pixels[(y*600+x)*4]>80?(x<280?'#ffbc52':'#6fe1be'):'#20282a';
+  ctx.beginPath();ctx.arc(x,y,3,0,Math.PI*2);ctx.fill();
+}
+async function api(path,data){
+  const controller=new AbortController(), timeout=setTimeout(()=>controller.abort(),20000);
+  try{
+    const res=await fetch('/api/'+path,{method:data?'POST':'GET',body:data?JSON.stringify(data):undefined,
+      headers:{'X-OpenMarquee':code,'Content-Type':'application/json'},signal:controller.signal});
+    if(res.status===403){
+      clearTimeout(timer);$('dashboard').hidden=true;$('gate').hidden=false;code='';$('settings').reset();
+      text('loginError','Check the LCD code. Tap BOOT to reopen local access.');
+      throw Error('Access expired.');
+    }
+    if(!res.ok) throw Error(res.status===400?'Check the settings and try again.':'Dongle busy. Try again.');
+    return await (path==='preview'?res.blob():res.json());
+  }finally{clearTimeout(timeout)}
+}
+function page(live){
+  $('dashboard').classList.toggle('live',live);
+  $('edit').setAttribute('aria-pressed',!live);$('live').setAttribute('aria-pressed',live);
+}
+$('edit').onclick=()=>page(false);$('live').onclick=()=>page(true);
+function fields(){
+  text('sourceName',value('source').toUpperCase());
+  text('downloadState',$('enabled').checked?'ON':'OFF');
+  for(const id of ['usb','ssh','monitor']) $(id).hidden=value('source')!==id;
+  $('keyField').hidden=value('auth')!=='key';$('pwField').hidden=!$('keyField').hidden;
+  $('credentials').hidden=!$('enabled').checked;$('off').hidden=$('enabled').checked;
+  $('passField').hidden=$('open').checked;
+}
+for(const id of ['source','auth','enabled','open']) $(id).onchange=fields;
+$('gate').onsubmit=async event=>{
+  event.preventDefault();code=value('code').trim().toUpperCase();text('loginError','');
+  try{
+    config=await api('settings');
+    $('settings').reset();
+    for(const id of ['panel_address','wifi_ssid','source','ssh_host','ssh_port','ssh_user','ssh_host_key_type','monitor_url'])
+      $(id).value=config[id]||'';
+    $('enabled').checked=config.downloads;$('auth').value=config.key?'key':'password';
+    for(const id of ['wifi_password','ssh_password','ssh_key','ssh_sha256','ss_devid','ss_devpassword','ss_user','ss_password'])
+      $(id).placeholder=({wifi_password:config.wifi_ssid,ssh_password:config.ssh_host,ssh_key:config.key,ssh_sha256:config.pin,
+         ss_devid:config.scraper,ss_devpassword:config.scraper,ss_user:config.account,ss_password:config.account})[id]?'Saved · leave blank to keep':'';
+    $('open').checked=config.open;
+    fields();$('code').value='';$('gate').hidden=true;$('dashboard').hidden=false;refresh();
+  }catch(e){if(!$('loginError').textContent)text('loginError','Could not reach the dongle. Check your Wi-Fi.')}
+};
+async function refresh(){
+  try{
+    const s=await api('status');
+    text('version',s.version);text('game',s.game||(s.mister==='MENU'?'MiSTer menu':'Waiting for game'));
+    for(const id of ['wifi','mister','scraper','art'])text(id,s[id]||'Waiting');
+    text('display',s.panel);
+    text('sd',s.total?(s.free/1073741824).toFixed(2)+' GiB free':s.sd?'Ready':'Unavailable');
+    text('cache',s.cache==null?'Unavailable':(s.cache/1048576).toFixed(2)+' MiB'+(s.partial?' or more':''));
+    if(s.revision && revision!==s.revision){
+      const blob=await api('preview'),img=new Image();
+      if(imageUrl)URL.revokeObjectURL(imageUrl);
+      img.src=imageUrl=URL.createObjectURL(blob);img.alt='Last marquee frame';$('preview').replaceChildren(img);
+      revision=s.revision;
+    }
+    text('connection','');
+  }catch(e){text('connection','Waiting for dongle…')}
+  if(!$('dashboard').hidden)timer=setTimeout(refresh,4000);
+}
+function options(id,items,heading){
+  const list=$(id);list.replaceChildren(new Option(heading,''));
+  for(const [label,val] of items)list.add(new Option(label,val));
+  list.hidden=!items.length;
+}
+$('scan').onclick=async()=>{
+  $('scan').disabled=true;text('netMsg','Scanning…');
+  try{
+    const nets=await api('wifi',{});
+    options('networks',nets.map(n=>[n.ssid+' · '+n.rssi+' dBm',n.ssid]),'Choose a network');
+    text('netMsg',nets.length?'':'Enter the network name below.');
+    $('networks').onchange=()=>{
+      const n=nets[$('networks').selectedIndex-1];if(!n)return;
+      $('wifi_ssid').value=n.ssid;$('open').checked=n.open;fields();
+    };
+  }catch(e){text('netMsg','Scan unavailable. Enter the network name below.')}
+  finally{$('scan').disabled=false}
+};
+$('devices').onchange=()=>{if(value('devices'))$('panel_address').value=value('devices')};
+async function panel(test){
+  const address=value('panel_address');
+  if(test&&(!address||!$('panel_address').reportValidity()))return text('bleMsg','Choose a panel first.');
+  $('ble').disabled=$('test').disabled=true;
+  text('bleMsg',test?'Sending test frame…':'Scanning nearby devices…');
+  try{
+    await api('panel',test?{address}:{});
+    for(let i=0;i<75;i++){
+      await sleep(1000);
+      const r=await api('panel');
+      if(['testing','scanning'].includes(r.job))continue;
+      if(r.job==='scanned'){
+        const rank=d=>(/led_ble|ipixel/i.test(d.name)?1000:d.name==='(unnamed)'?0:200)+d.rssi;
+        r.devices.sort((a,b)=>rank(b)-rank(a));
+        options('devices',r.devices.map(d=>[d.name+' · '+d.address+' · '+d.rssi+' dBm',d.address]),'Choose a panel');
+        text('bleMsg',r.devices.length?'Choose your panel below.':'No nearby devices found.');
+      }else text('bleMsg',r.job==='sent'?'Panel acknowledged the test.':'Check panel power and close the iPixel app.');
+      return;
+    }
+    text('bleMsg','Timed out. Try again.');
+  }catch(e){text('bleMsg','Bluetooth busy. Try again shortly.')}
+  finally{$('ble').disabled=$('test').disabled=false}
+}
+$('ble').onclick=()=>panel(false);$('test').onclick=()=>panel(true);
+function patch(){
+  const data={source:value('source'),panel_address:value('panel_address'),wifi_ssid:value('wifi_ssid')};
+  function requireField(id,msg){
+    const field=$(id);field.closest('details').open=true;field.focus();throw Error(msg);
+  }
+  if(!data.wifi_ssid||$('open').checked)data.wifi_password='';
+  else if(value('wifi_password')){
+    if(value('wifi_password').length<8)requireField('wifi_password','Enter at least eight characters.');
+    data.wifi_password=value('wifi_password');
+  }else if(data.wifi_ssid!==config.wifi_ssid)requireField('wifi_password','Enter the password or select Open network.');
+  if(data.source==='ssh'){
+    for(const id of ['ssh_host','ssh_user','ssh_port']){
+      if(!value(id))requireField(id,'Complete the SSH connection details.');
+      data[id]=value(id);
+    }
+    data.ssh_port=Number(data.ssh_port);data.ssh_host_key_type=value('ssh_host_key_type');
+    const pin=value('ssh_sha256');
+    if(pin&&!/^[0-9a-f]{64}$/i.test(pin))requireField('ssh_sha256','Use 64 hexadecimal digits.');
+    if(pin)data.ssh_sha256=pin;
+    else if(!config.pin||data.ssh_host!==config.ssh_host||data.ssh_port!==config.ssh_port||
+      data.ssh_host_key_type!==config.ssh_host_key_type)requireField('ssh_sha256','Enter the trusted fingerprint for this host.');
+    const auth=value('auth'),id='ssh_'+auth;
+    if(value(id)){
+      data[id]=value(id);data[auth==='key'?'ssh_password':'ssh_key']='';
+    }else if(config.key!==(auth==='key')||!config.ssh_host)requireField(id,'Provide your SSH credential.');
+  }
+  if(data.source==='monitor'){
+    if(!/^http:\/\/[^?#@\s]+$/.test(value('monitor_url')))requireField('monitor_url','Use a local http:// URL without login details.');
+    data.monitor_url=value('monitor_url');
+  }
+  data.downloads=$('enabled').checked;
+  if(data.downloads){
+    for(const [id,pw,stored] of [['ss_devid','ss_devpassword',config.scraper],['ss_user','ss_password',config.account]]){
+      if(value(id)||value(pw)||(!stored&&id==='ss_devid')){
+        if(!value(id)||!value(pw))requireField(value(id)?pw:id,'Provide both the ID or name and its password.');
+        data[id]=value(id);data[pw]=value(pw);
+      }
+    }
+  }
+  return data;
+}
+$('settings').onsubmit=async event=>{
+  event.preventDefault();text('error','');
+  try{
+    const data=patch();
+    $('save').disabled=true;
+    await api('save',data);
+    clearTimeout(timer);$('settings').reset();$('dashboard').hidden=true;$('done').hidden=false;code='';
+  }catch(e){text('error',e.message);$('save').disabled=false}
+};
+</script>
+</html>

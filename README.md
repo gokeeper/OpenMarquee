@@ -2,7 +2,7 @@
 
 OpenMarquee turns game changes into arcade marquee images. Run it on Linux with a MiSTer or a local game event file. It finds artwork or renders the game title and sends the result to a virtual PNG display or an iPixel Color BLE panel. Both default to 128×32.
 
-The Pocket-Dongle-S3 N16R8 can read MiSTer game changes over USB and drive an iPixel panel over Bluetooth. A small MiSTer script sends the game state. No MiSTer IP address, SSH login or Monitor server is needed. Cached artwork and title text work offline. [Build and configure the dongle](firmware/pocket-dongle-s3/README.md#direct-mister-usb)
+The Pocket-Dongle-S3 N16R8 can read MiSTer game changes over USB and drive an iPixel panel over Bluetooth. A small MiSTer script sends the game state. No MiSTer IP address, SSH login or Monitor server is needed. Cached artwork and title text work offline. [Build the firmware](firmware/pocket-dongle-s3/README.md#build-and-flash) · [Set up from your phone](firmware/pocket-dongle-s3/README.md#phone-setup) · [MiSTer USB helper](firmware/pocket-dongle-s3/README.md#direct-mister-usb)
 
 ![Duelyst marquee enlarged from a 128×32 virtual frame](docs/duelyst-marquee.png)
 

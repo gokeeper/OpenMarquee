@@ -25,7 +25,7 @@ enum {
     DISCONNECTED = 1 << 4, GATT_DONE = 1 << 5, INFO_DONE = 1 << 6,
     ACK_WINDOW = 1 << 7, ACK_FINAL = 1 << 8,
 };
-enum { NO_LINK = BLE_HS_CONN_HANDLE_NONE, MAX_SCAN_DEVICES = 64 };
+enum { NO_LINK = BLE_HS_CONN_HANDLE_NONE };
 static const char *TAG = "panel";
 static EventGroupHandle_t events;
 static uint8_t own_address_type;
@@ -33,7 +33,7 @@ static _Atomic uint16_t link = NO_LINK;
 static ble_addr_t peer;
 static uint8_t desired_address[6];
 static bool diagnostic_scan;
-static struct { ble_addr_t address; bool has_name; } devices[MAX_SCAN_DEVICES];
+static struct { ble_addr_t address; bool has_name; panel_candidate_t info; } devices[MAX_SCAN_DEVICES];
 static int device_count;
 static uint16_t write_handle, notify_end, cccd_handle;
 static _Atomic uint16_t notify_handle;
@@ -62,6 +62,11 @@ static void list_candidate(const struct ble_gap_disc_desc *report)
         name[n] = 0;
     }
     const uint8_t *a = report->addr.val;
+    panel_candidate_t *info = &devices[i].info;
+    info->rssi = report->rssi;
+    strlcpy(info->name, name, sizeof(info->name));
+    snprintf(info->address, sizeof(info->address), "%02X:%02X:%02X:%02X:%02X:%02X",
+             a[5], a[4], a[3], a[2], a[1], a[0]);
     printf("BLE %02X:%02X:%02X:%02X:%02X:%02X %4d dBm %s%s\n",
            a[5], a[4], a[3], a[2], a[1], a[0], report->rssi, name,
            report->addr.type == BLE_ADDR_RANDOM ? " (random)" : "");
@@ -167,14 +172,16 @@ static bool start_scan(bool diagnostic, int duration_ms)
     return ble_gap_disc(own_address_type, duration_ms, &parameters, gap_event, NULL) == 0;
 }
 
-int panel_scan(void)
+int panel_scan(panel_candidate_t *results)
 {
     if (!start_scan(true, 5000)) return -1;
     if (!(wait_bits(SCAN_DONE, 6500) & SCAN_DONE)) {
         ble_gap_disc_cancel();
         return -1;
     }
-    return (xEventGroupGetBits(events) & HOST_READY) ? device_count : -1;
+    if (!(xEventGroupGetBits(events) & HOST_READY)) return -1;
+    for (int i = 0; i < device_count; ++i) results[i] = devices[i].info;
+    return device_count;
 }
 
 static void gatt_done(const struct ble_gatt_error *error)

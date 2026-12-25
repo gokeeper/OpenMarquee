@@ -83,3 +83,7 @@ Physical testing of MiSTer Monitor on the dongle, the alternate GNPE pin map and
 The [MiSTer helper](../mister/OpenMarquee.sh) detected a physical Pocket-Dongle-S3 running firmware `8e7a136` on `/dev/ttyACM0`. The ESP32 reported `MISTER: PLAYING` and `SD cache` for Galaga (Midway, Set 1) and returned to `MISTER: MENU` when the game closed. Some transfers were rejected or went unacknowledged. With a fresh handshake and sample on retry, all 24 updates in a sustained test were acknowledged, five on the second attempt.
 
 The ESP32-S3 emulator replayed MiSTer menu and Street Fighter II Champion Edition captures, loaded the marquee from microSD with Wi-Fi off and resumed after a USB timeout. Host tests compare USB and SSH detection and exercise the serial handshake, rejected frames and late acknowledgments through a pseudo-terminal. [USB setup](../firmware/pocket-dongle-s3/README.md#direct-mister-usb)
+
+### Web setup
+
+The [setup page](../firmware/pocket-dongle-s3/README.md#phone-setup) is embedded in the application. Chromium tests cover phone and desktop layouts with simulated networks and panels. A separate emulator build used local HTTP requests to check the page, rejected and accepted access codes, Wi-Fi scan, panel status, invalid settings and saving to NVS. A simulated upgrade loaded settings generated with the `8e7a136` configuration layout. The BOOT button, phone connection and panel test still need verification on a physical dongle.
