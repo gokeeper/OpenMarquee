@@ -2,7 +2,7 @@
 
 OpenMarquee turns game changes into arcade marquee images. Run it on Linux with a MiSTer or a local game event file. It finds artwork or renders the game title and sends the result to a virtual PNG display or an iPixel Color BLE panel. Both default to 128×32.
 
-The ESP-IDF firmware for the Pocket-Dongle-S3 N16R8 provides board diagnostics and standalone MiSTer-to-iPixel operation. [Pocket-Dongle-S3 build and bench checklist](firmware/pocket-dongle-s3/README.md)
+The Pocket-Dongle-S3 N16R8 can read MiSTer game changes over USB and drive an iPixel panel over Bluetooth. A small MiSTer script sends the game state. No MiSTer IP address, SSH login or Monitor server is needed. Cached artwork and title text work offline. [Build and configure the dongle](firmware/pocket-dongle-s3/README.md#direct-mister-usb)
 
 ![Duelyst marquee enlarged from a 128×32 virtual frame](docs/duelyst-marquee.png)
 
@@ -50,7 +50,7 @@ Repeat with a new title to generate a new frame. A title without local artwork p
 
 ## Use a MiSTer as the game source
 
-Replace the `source` block in `config.yaml` with one of the following. The same artwork lookup and display settings apply to either source.
+For the Linux app, replace the `source` block in `config.yaml` with one of the following. The same artwork lookup and display settings apply to either source.
 
 **Direct SSH.** Enable `log_file_entry=1` in the active MiSTer INI. Set up and verify key-based SSH access, then use your SSH host name or config alias. The reader uses a single SSH session for each connected run. Live validation covered arcade MRA launches and NES ROM selections. SNES selection is available and pending live validation. [SSH setup and detection details](docs/integrations/mister-ssh.md)
 

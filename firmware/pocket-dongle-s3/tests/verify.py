@@ -3,6 +3,8 @@
 import argparse
 import json
 import os
+import pty
+import select
 import shlex
 import subprocess
 import sys
@@ -12,6 +14,7 @@ from tempfile import TemporaryDirectory
 from PIL import Image
 
 PROJECT = Path(__file__).resolve().parents[1]
+USB_HELPER = PROJECT.parents[1] / "mister" / "OpenMarquee.sh"
 sys.path.insert(0, str(PROJECT.parents[1] / "src"))
 
 from openmarquee.sources.mister_monitor import parse_snapshot  # noqa: E402
@@ -66,6 +69,7 @@ def compile_harness(idf: Path, build: Path) -> Path:
                     "font",
                     "http",
                     "mister_parse",
+                    "mister_usb",
                     "panel_protocol",
                     "screenscraper",
                     "screenscraper_parse",
@@ -138,10 +142,47 @@ def ssh_game(data: bytes):
     return identify(Snapshot(*(_parse_file(fields[i], fields[i + 1]) for i in range(0, 12, 2))))
 
 
-def check_ssh(run, build: Path, recordings: list[Path]) -> None:
+def check_serial(env: dict[str, str], frame: bytes, enabled: bool) -> None:
+    master, slave = pty.openpty()
+
+    def expect(data: bytes) -> None:
+        received = b""
+        while len(received) < len(data):
+            assert select.select([master], [], [], 4)[0], "USB helper timed out"
+            received += os.read(master, 4096)
+        assert received == data
+
+    try:
+        with subprocess.Popen(
+            ["bash", USB_HELPER, "--once", os.ttyname(slave)],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        ) as helper:
+            try:
+                expect(b"\nOM1?\n")
+                if enabled:
+                    os.write(master, b"boot messages\r\nOM1 READY\r\n")
+                    for _ in range(2):
+                        expect(frame)
+                        os.write(master, b"OM1 OK\r\n")
+                else:
+                    os.write(master, b"OM1 DISABLED\r\n")
+                assert helper.wait(timeout=4) == (0 if enabled else 1)
+                assert not select.select([master], [], [], 0)[0]
+            finally:
+                if helper.poll() is None:
+                    helper.kill()
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+def check_ssh_and_usb(run, build: Path, recordings: list[Path]) -> None:
     state = build / "mister-tmp"
     state.mkdir()
     command = _READ_COMMAND.replace("/tmp/", f"{state}/")
+    env = {**os.environ, "OPENMARQUEE_STATE_DIR": str(state)}
 
     def capture(name, **files):
         for path in state.iterdir():
@@ -153,6 +194,8 @@ def check_ssh(run, build: Path, recordings: list[Path]) -> None:
             os.utime(path, ns=(timestamp, timestamp))
         path = build / name
         path.write_bytes(subprocess.check_output(["sh", "-c", command], input=b"snapshot\n"))
+        frame = subprocess.check_output(["bash", USB_HELPER, "--snapshot"], env=env)
+        assert frame == b"OM1 " + path.read_bytes().hex().encode() + b"\n"
         return path
 
     menu = capture("menu.wire", CORENAME=(1, "Menu"))
@@ -174,9 +217,17 @@ def check_ssh(run, build: Path, recordings: list[Path]) -> None:
     playing = capture("nes.wire", **nes, FILESELECT=(11, "selected"))
     browsing = capture("browsing.wire", **nes, FILESELECT=(12, "active"))
     for path in (menu, arcade, serial, conflict, loading, playing, browsing, *recordings):
-        assert run("ssh", path, path) == expected(ssh_game(path.read_bytes()))
+        wire = path.read_bytes()
+        result = expected(ssh_game(wire))
+        assert run("ssh", path, path) == result
+        assert run("usb", wire.hex(), wire.hex()) == result
     for before, after in ((menu, arcade), (arcade, playing), (playing, browsing)):
         assert run("ssh", before, after) == "0\n\n\n\n\n"
+        assert run("usb", before.read_bytes().hex(), after.read_bytes().hex()) == "0\n\n\n\n\n"
+    quoted = capture("quoted.wire", CORENAME=(3, "sf2ce"), STARTPATH=(2, "SF II'\nclear\n.mra"))
+    frame = b"OM1 " + quoted.read_bytes().hex().encode() + b"\n"
+    check_serial(env, frame, enabled=False)
+    check_serial(env, frame, enabled=True)
 
 
 def check_artwork(run, build: Path) -> None:
@@ -236,7 +287,7 @@ def main() -> None:
             return subprocess.run(command, cwd=build, check=False)
 
         check_monitors(run, build, [p.resolve() for p in args.monitor_recording])
-        check_ssh(run, build, [p.resolve() for p in args.ssh_recording])
+        check_ssh_and_usb(run, build, [p.resolve() for p in args.ssh_recording])
         run("http")
         check_artwork(run, build)
         run("sets")

@@ -77,3 +77,7 @@ For Street Fighter II' Champion Edition, the MRA title returned an empty ScreenS
 Live Linux filename lookups matched `sf2ce.zip` and `sf2ceec.zip` to game 37377, `wofj.zip` to 44111 and `captcomm.zip` to 37358. The firmware host replay used the captured responses with renamed MRA files, selected the cabinet marquee in each case and read back the cached frame. Physical testing of the new set lookup is pending.
 
 Physical testing of MiSTer Monitor on the dongle, the alternate GNPE pin map and end-to-end timing remains open.
+
+### Direct USB game detection
+
+The [MiSTer helper](../mister/OpenMarquee.sh) sent two matching live menu snapshots through a temporary serial port on MiSTer. The ESP32-S3 emulator replayed MiSTer menu and Street Fighter II Champion Edition captures, loaded the marquee from microSD with Wi-Fi off and resumed after a USB timeout. Host tests compare USB and SSH detection and exercise the serial handshake through a pseudo-terminal. A physical MiSTer-to-dongle USB test is still pending. [USB setup](../firmware/pocket-dongle-s3/README.md#direct-mister-usb)

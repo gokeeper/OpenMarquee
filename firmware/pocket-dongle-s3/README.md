@@ -60,7 +60,33 @@ The default LCD profile uses a 160×80 landscape window at column 1 and row 26, 
 
 The console accepts one `config {JSON}` update per line. Each update merges with stored settings in flash NVS and applies on `reboot`. The firmware does not echo secrets or include them in `status`. The factory build uses unencrypted NVS. Use `clear` and then `reboot` to remove provisioned settings. Use `config {"source":"none"}` followed by `reboot` to return to diagnostics while keeping Wi-Fi setup.
 
-Choose a source and enter the panel’s stable BLE address from the scan.
+Choose a source and enter the panel’s stable BLE address from the scan. Setting the first panel address without selecting a source defaults to USB. Existing SSH and Monitor selections are preserved.
+
+### Direct MiSTer USB
+
+Use a MiSTer USB **data** port. The helper reads MiSTer’s game state locally, so the dongle needs no MiSTer address, SSH account or Monitor server. Wi-Fi is optional for game detection, cached images and title text. New ScreenScraper downloads still need Wi-Fi and credentials.
+
+1. Enable `log_file_entry=1` in the active MiSTer INI. Reload MiSTer if you changed the setting.
+2. In the dongle’s serial monitor send the following commands, one per line. This keeps any configured panel, Wi-Fi and artwork settings. For a new panel include `"panel_address":"00:11:22:33:44:55"` in the same JSON object with your panel’s actual address.
+
+   ```text
+   config {"source":"usb"}
+   reboot
+   ```
+
+3. Connect the dongle to MiSTer. Expect `MISTER: WAITING FOR USB` until the helper sends game state.
+4. For a temporary test, run the following command from the repository root on your Linux computer. Replace `mister` with your SSH destination. This uses SSH only to run the helper for the test. It copies no files and leaves startup settings alone. Stop with Ctrl+C.
+
+   ```sh
+   ssh -t mister "bash -s -- --run <<'SCRIPT'
+   $(cat mister/OpenMarquee.sh)
+   SCRIPT"
+   ```
+
+   For local use without SSH, copy [OpenMarquee.sh](../../mister/OpenMarquee.sh) to `/media/fat/Scripts/` on the MiSTer SD card. Select **Scripts → OpenMarquee** once per boot. The script starts in the background and returns to the menu.
+5. Look for `MISTER: MENU`, then launch a game and check for `MISTER: PLAYING`. USB uses the [same detection rules as SSH](../../docs/integrations/mister-ssh.md) for arcade MRA files and NES/SNES selections. Two matching samples about one second apart confirm a game. The panel holds the last frame while browsing and during outages. After six seconds without data the LCD returns to `MISTER: WAITING FOR USB`. The helper retries automatically.
+
+The helper scans `/dev/ttyACM*` for Espressif USB Serial/JTAG (`303a:1001`) and waits for an OpenMarquee handshake before sending game data. For a one-shot check with the background helper stopped, use `bash OpenMarquee.sh --once` on MiSTer. You can append a specific port such as `/dev/ttyACM0`. Use `--run` for continuous foreground operation. To switch back to previously configured SSH, connect the dongle to the computer, send `config {"source":"ssh"}` and then `reboot`.
 
 ### MiSTer Monitor
 
@@ -86,7 +112,7 @@ config {"source":"ssh","ssh_host":"192.0.2.10","ssh_user":"root","ssh_host_key_t
 reboot
 ```
 
-For key authentication, provision an unencrypted RSA PEM private key in `ssh_key`, with newlines JSON-escaped as `\n`, and clear `ssh_password` with an empty string in the same command. Generate a dedicated key with `ssh-keygen -t rsa -b 3072 -m PEM -f openmarquee-mister` and add its public key to the MiSTer account. For authentication with this firmware leave the key’s passphrase empty. The bundled SSH backend supports RSA and ECDSA host keys. The dongle verifies the pinned key before authentication, runs the same fixed read-only command as Linux, and only accepts two matching snapshots. Direct SSH recognizes arcade MRA and NES/SNES selections. Both sources hold the previous panel frame during browsing, the menu and source outages. [Linux detection contract](../../docs/integrations/mister-ssh.md) · [ESP-IDF libssh2 port](https://components.espressif.com/components/skuodi/libssh2_esp)
+For key authentication, provision an unencrypted RSA PEM private key in `ssh_key`, with newlines JSON-escaped as `\n`, and clear `ssh_password` with an empty string in the same command. Generate a dedicated key with `ssh-keygen -t rsa -b 3072 -m PEM -f openmarquee-mister` and add its public key to the MiSTer account. For authentication with this firmware leave the key’s passphrase empty. The bundled SSH backend supports RSA and ECDSA host keys. The dongle verifies the pinned key before authentication, runs the same fixed read-only command as Linux, and only accepts two matching snapshots. Direct SSH recognizes arcade MRA and NES/SNES selections. All three sources hold the previous panel frame during browsing, the menu and source outages. [Linux detection contract](../../docs/integrations/mister-ssh.md) · [ESP-IDF libssh2 port](https://components.espressif.com/components/skuodi/libssh2_esp)
 
 ### ScreenScraper
 

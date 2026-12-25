@@ -83,6 +83,7 @@ static bool apply_field(device_config_t *config, const cJSON *field)
     const char *value = field->valuestring;
     if (strcmp(name, "source") == 0) {
         if (strcmp(value, "none") == 0) config->source = SOURCE_NONE;
+        else if (strcmp(value, "usb") == 0) config->source = SOURCE_USB;
         else if (strcmp(value, "monitor") == 0) config->source = SOURCE_MONITOR;
         else if (strcmp(value, "ssh") == 0) config->source = SOURCE_SSH;
         else return false;
@@ -145,6 +146,10 @@ bool config_apply(const cJSON *patch)
             return false;
         }
     }
+    // First-time panel setup defaults to USB. Preserve existing sources and
+    // an explicit "none" request for diagnostics.
+    if (!saved_config.panel_set && next->panel_set && next->source == SOURCE_NONE &&
+        !cJSON_GetObjectItemCaseSensitive(patch, "source")) next->source = SOURCE_USB;
     bool ok = valid_settings(next) &&
               nvs_set_blob(handle, "settings", next, sizeof(*next)) == ESP_OK &&
               nvs_commit(handle) == ESP_OK;

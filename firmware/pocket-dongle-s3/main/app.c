@@ -4,6 +4,7 @@
 #include "config.h"
 #include "font.h"
 #include "mister.h"
+#include "mister_usb.h"
 #include "panel.h"
 
 #include <stdatomic.h>
@@ -31,7 +32,7 @@
 #include "nvs_flash.h"
 
 enum { WIFI_SETUP, WIFI_JOINING, WIFI_ONLINE, WIFI_RETRY, WIFI_ERROR };
-enum { SOURCE_WAITING, SOURCE_UNAVAILABLE, SOURCE_PENDING, SOURCE_MENU, SOURCE_GAME };
+enum { SOURCE_WAITING, SOURCE_UNAVAILABLE, SOURCE_PENDING, SOURCE_MENU, SOURCE_GAME, SOURCE_USB_WAIT };
 enum { PANEL_SETUP, PANEL_CONNECTING, PANEL_READY, PANEL_SENT, PANEL_RETRY, PANEL_ERROR };
 enum { ART_WAITING, ART_TITLE, ART_CACHE, ART_LIVE };
 enum { SCAN_RUNNING = -2, SCAN_FAILED = -1 };
@@ -39,6 +40,10 @@ enum { USB_LINE_SIZE = 8192 };
 #define SECONDS(value) (INT64_C(1000000) * (value))
 
 static const char *TAG = "openmarquee";
+static const char *const source_labels[] = {
+    "MISTER: WAITING FOR WIFI", "MISTER: UNREACHABLE", "MISTER: WAITING FOR GAME",
+    "MISTER: MENU", "MISTER: PLAYING", "MISTER: WAITING FOR USB",
+};
 static bool diagnostic, lcd_ok, sd_ok, usb_ok, usb_driver;
 static _Atomic int wifi_state, scan_result = SCAN_RUNNING, source_state, panel_state, art_state;
 static _Atomic int wifi_reason;
@@ -49,9 +54,20 @@ static SemaphoreHandle_t display_lock;
 static char display_title[1025];
 static frame_t *latest_frame;
 static unsigned latest_revision;
-static char usb_line[USB_LINE_SIZE];
+static char console_line[USB_LINE_SIZE];
+static char *usb_line = console_line;
+static size_t line_capacity = USB_LINE_SIZE;
 
 typedef struct { game_t game; unsigned generation; } artwork_job_t;
+
+typedef struct {
+    usb_source_t source;
+    game_t previous;
+    artwork_job_t job;
+    char line[USB_SNAPSHOT_CAPACITY];
+} usb_receiver_t;
+
+static usb_receiver_t *receiver;
 
 static void wifi_event(void *arg, esp_event_base_t base, int32_t event, void *data)
 {
@@ -249,6 +265,38 @@ static bool same_game(const game_t *before, const game_t *after)
     return strcasecmp(before->title, after->title) == 0;
 }
 
+static void source_idle(game_t *previous, int state)
+{
+    if (previous->state == GAME_PLAYING) {
+        xSemaphoreTake(display_lock, portMAX_DELAY);
+        ++active_generation;
+        xSemaphoreGive(display_lock);
+    }
+    previous->state = GAME_IDLE;
+    source_state = state;
+}
+
+static void source_update(artwork_job_t *job, game_t *previous)
+{
+    if (job->game.state == GAME_UNKNOWN) {
+        source_state = SOURCE_PENDING;
+    } else if (job->game.state == GAME_IDLE) {
+        source_idle(previous, SOURCE_MENU);
+    } else {
+        if (!same_game(previous, &job->game)) {
+            *previous = job->game;
+            xSemaphoreTake(display_lock, portMAX_DELAY);
+            job->generation = ++active_generation;
+            strlcpy(display_title, job->game.title, sizeof(display_title));
+            art_state = ART_WAITING;
+            xSemaphoreGive(display_lock);
+            xQueueOverwrite(art_jobs, job);
+            ESP_LOGI(TAG, "MiSTer game detected (%s)", job->game.system);
+        }
+        source_state = SOURCE_GAME;
+    }
+}
+
 static void source_task(void *unused)
 {
     (void)unused;
@@ -265,29 +313,7 @@ static void source_task(void *unused)
             if (delay < 16) delay *= 2;
         } else {
             delay = 1;
-            if (job.game.state == GAME_UNKNOWN) {
-                source_state = SOURCE_PENDING;
-            } else if (job.game.state == GAME_IDLE) {
-                if (previous.state == GAME_PLAYING) {
-                    xSemaphoreTake(display_lock, portMAX_DELAY);
-                    ++active_generation;
-                    xSemaphoreGive(display_lock);
-                }
-                previous = job.game;
-                source_state = SOURCE_MENU;
-            } else {
-                if (!same_game(&previous, &job.game)) {
-                    previous = job.game;
-                    xSemaphoreTake(display_lock, portMAX_DELAY);
-                    job.generation = ++active_generation;
-                    strlcpy(display_title, job.game.title, sizeof(display_title));
-                    art_state = ART_WAITING;
-                    xSemaphoreGive(display_lock);
-                    xQueueOverwrite(art_jobs, &job);
-                    ESP_LOGI(TAG, "MiSTer game detected (%s)", job.game.system);
-                }
-                source_state = SOURCE_GAME;
-            }
+            source_update(&job, &previous);
         }
         vTaskDelay(pdMS_TO_TICKS(delay * 1000));
     }
@@ -298,6 +324,7 @@ static const char *wifi_label(void)
     static const char *const labels[] = {
         "WIFI: SETUP", "WIFI: CONNECTING", "WIFI: PASS", "WIFI: RETRYING", "WIFI: FAIL",
     };
+    if (receiver && wifi_state == WIFI_SETUP) return "WIFI: OFF";
     return labels[wifi_state];
 }
 
@@ -332,10 +359,6 @@ static void screen_update(void)
                     wifi_state == WIFI_ERROR || wifi_state == WIFI_RETRY ? LCD_ERROR : LCD_MUTED;
         colors[5] = scan > 0 ? LCD_GOOD : scan == SCAN_RUNNING ? LCD_MUTED : LCD_ERROR;
     } else {
-        static const char *const source_labels[] = {
-            "MISTER: WAITING FOR WIFI", "MISTER: UNREACHABLE", "MISTER: WAITING FOR GAME",
-            "MISTER: MENU", "MISTER: PLAYING",
-        };
         static const char *const panel_labels[] = {
             "PANEL: SETUP", "PANEL: CONNECTING", "PANEL: 128X32", "PANEL: ACKNOWLEDGED",
             "PANEL: RETRYING", "PANEL: FAIL",
@@ -388,6 +411,9 @@ static void serial_status(void)
     if (diagnostic) {
         printf("BLE scan count %d.\n", scan_result);
     } else {
+        if (receiver)
+            printf("MiSTer USB: %s. %s.\n", receiver->source.connected ? "connected" : "waiting",
+                   source_labels[source_state]);
         const char *status = screenscraper_status();
         if (art_state == ART_CACHE) status = "SD cache";
         else if (art_state == ART_LIVE) status = "artwork rendered";
@@ -401,10 +427,30 @@ static void serial_status(void)
         printf("Last Wi-Fi disconnect reason %d.\n", wifi_reason);
 }
 
+static void check_usb_timeout(int64_t now)
+{
+    if (receiver && usb_expired(&receiver->source, now)) {
+        source_idle(&receiver->previous, SOURCE_USB_WAIT);
+        puts("MiSTer USB timed out. Holding the last frame.");
+    }
+}
+
 static void command(char *line)
 {
     usb_ok = true;
-    if (strcmp(line, "status") == 0) {
+    if (strcmp(line, "OM1?") == 0) {
+        puts(receiver ? "OM1 READY" : "OM1 DISABLED");
+    } else if (!strncmp(line, USB_SNAPSHOT_PREFIX, sizeof(USB_SNAPSHOT_PREFIX) - 1)) {
+        char *payload = line + sizeof(USB_SNAPSHOT_PREFIX) - 1;
+        int64_t now = esp_timer_get_time();
+        check_usb_timeout(now);
+        if (receiver && usb_snapshot(&receiver->source, payload, now, &receiver->job.game)) {
+            source_update(&receiver->job, &receiver->previous);
+            puts("OM1 OK");
+        } else {
+            puts(receiver ? "OM1 INVALID" : "OM1 DISABLED");
+        }
+    } else if (strcmp(line, "status") == 0) {
         serial_status();
     } else if (strcmp(line, "scan") == 0 && diagnostic && panel_worker) {
         xTaskNotifyGive(panel_worker);
@@ -426,7 +472,7 @@ static void command(char *line)
     } else {
         puts("Commands: status | scan | sd | config {JSON} | clear | reboot");
     }
-    memset(usb_line, 0, sizeof(usb_line));
+    memset(usb_line, 0, line_capacity);
 }
 
 static void serial_poll(void)
@@ -449,7 +495,7 @@ static void serial_poll(void)
             continue;
         } else if (c == 8 || c == 127) {
             if (used) --used;
-        } else if ((c < 32 && c != '\t') || used >= sizeof(usb_line) - 1) {
+        } else if ((c < 32 && c != '\t') || used >= line_capacity - 1) {
             discard = true;
         } else {
             usb_line[used++] = c;
@@ -487,15 +533,25 @@ void app_main(void)
     }
 
     bool tasks_ready = diagnostic;
+    bool usb_source = device_config->source == SOURCE_USB;
     if (!diagnostic) {
         latest_frame = heap_caps_calloc(1, sizeof(*latest_frame), MALLOC_CAP_SPIRAM);
         display_lock = xSemaphoreCreateMutex();
         art_jobs = xQueueCreate(1, sizeof(artwork_job_t));
+        if (usb_source) source_state = SOURCE_USB_WAIT;
         if (latest_frame && display_lock && art_jobs &&
             xTaskCreate(artwork_task, "artwork", 14000, NULL, 4, NULL) == pdPASS &&
-            xTaskCreate(source_task, "mister", 12000, NULL, 5, NULL) == pdPASS) {
-            tasks_ready = true;
-        } else {
+            (usb_source || xTaskCreate(source_task, "mister", 12000, NULL, 5, NULL) == pdPASS)) {
+            if (usb_source && usb_driver) {
+                receiver = heap_caps_calloc(1, sizeof(*receiver), MALLOC_CAP_SPIRAM);
+                if (receiver) {
+                    usb_line = receiver->line;
+                    line_capacity = sizeof(receiver->line);
+                }
+            }
+            tasks_ready = !usb_source || receiver;
+        }
+        if (!tasks_ready) {
             source_state = SOURCE_UNAVAILABLE;
             panel_state = PANEL_ERROR;
             ESP_LOGE(TAG, "Could not start standalone workers");
@@ -513,6 +569,7 @@ void app_main(void)
     puts("OpenMarquee ready. Send status or help over USB.");
     for (;;) {
         wifi_service();
+        check_usb_timeout(esp_timer_get_time());
         if (lcd_initialized && (diagnostic || display_lock)) screen_update();
         if (usb_driver) serial_poll();
         else vTaskDelay(pdMS_TO_TICKS(100));

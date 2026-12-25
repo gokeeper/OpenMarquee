@@ -5,7 +5,7 @@
 #include "cJSON.h"
 #include "esp_err.h"
 
-typedef enum { SOURCE_NONE, SOURCE_MONITOR, SOURCE_SSH } source_kind_t;
+typedef enum { SOURCE_NONE, SOURCE_MONITOR, SOURCE_SSH, SOURCE_USB } source_kind_t;
 
 typedef struct {
     uint32_t version;

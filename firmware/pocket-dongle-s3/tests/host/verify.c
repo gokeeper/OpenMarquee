@@ -3,6 +3,7 @@
 #include "config.h"
 #include "esp_http_client.h"
 #include "esp_timer.h"
+#include "mister_usb.h"
 #include "screenscraper_parse.h"
 
 #include <assert.h>
@@ -292,6 +293,36 @@ static void check_ssh(const char *prior, const char *current, game_t *game)
     free(second);
 }
 
+static void check_usb(const char *first, const char *second, game_t *game)
+{
+    usb_source_t source = {0};
+    char *payload = strdup(first);
+    assert(usb_snapshot(&source, payload, 1, game));
+    assert(game->state == GAME_UNKNOWN);
+    free(payload);
+
+    char invalid[][8] = {"", "0", "ff", "00zz", "000000"};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i)
+        assert(!usb_snapshot(&source, invalid[i], 2, game));
+    char oversized[MISTER_MAX_WIRE * 2 + 3];
+    memset(oversized, '0', sizeof(oversized) - 1);
+    oversized[sizeof(oversized) - 1] = 0;
+    assert(!usb_snapshot(&source, oversized, 2, game));
+    assert(source.last_us == 1);
+
+    payload = strdup(second);
+    assert(usb_snapshot(&source, payload, 3, game));
+    free(payload);
+    assert(!usb_expired(&source, 2 + USB_LINK_TIMEOUT_US));
+    assert(usb_expired(&source, 3 + USB_LINK_TIMEOUT_US));
+    assert(!source.connected);
+    game_t resumed;
+    payload = strdup(second);
+    assert(usb_snapshot(&source, payload, 4 + USB_LINK_TIMEOUT_US, &resumed));
+    assert(resumed.state == GAME_UNKNOWN);
+    free(payload);
+}
+
 static void check_protocol(void)
 {
     const uint8_t first[] = {0x0f, 0x30, 2, 0, 0, 0x64, 0x30, 0, 0, 0x78, 0x56, 0x34, 0x12, 0, 0};
@@ -321,6 +352,8 @@ int main(int argc, char **argv)
         if (!parsed) return 2;
     } else if (strcmp(argv[1], "ssh") == 0) {
         check_ssh(argv[2], argv[3], &game);
+    } else if (strcmp(argv[1], "usb") == 0) {
+        check_usb(argv[2], argv[3], &game);
     } else if (strcmp(argv[1], "http") == 0) {
         check_http();
         return 0;

@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS app.c artwork.c board.c config.c font.c http.c mister.c mister_parse.c
+    SRCS app.c artwork.c board.c config.c font.c http.c mister.c mister_parse.c mister_usb.c
          panel.c panel_protocol.c screenscraper.c screenscraper_parse.c
     INCLUDE_DIRS "."
     PRIV_REQUIRES bt esp_driver_gpio esp_driver_spi esp_driver_sdspi
